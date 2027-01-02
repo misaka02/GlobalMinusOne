@@ -277,7 +277,11 @@ private fun PreviewStatusBadgeRow(blurPx: Int, widthPct: Int, heightPct: Int, mo
 }
 
 @Composable
-internal fun AppearancePresetStrip(themeConfig: ThemeConfig, repository: MinusOneRepository) {
+internal fun AppearancePresetStrip(
+    themeConfig: ThemeConfig,
+    repository: MinusOneRepository,
+    writeFeedback: SettingsWriteFeedback = rememberSettingsWriteFeedback(repository)
+) {
     val colors = GmoTheme.colors
     val activePreset = findActiveAppearancePreset(themeConfig)
     val hintState = rememberLongPressHintState()
@@ -309,7 +313,9 @@ internal fun AppearancePresetStrip(themeConfig: ThemeConfig, repository: MinusOn
             items = railItems,
             selected = activePreset,
             onSelect = { preset ->
-                repository.applyLightDarkPreset(preset.darkMode, preset.cardAlpha, preset.panelAlpha)
+                writeFeedback.reportIfFailed(
+                    repository.applyLightDarkPreset(preset.darkMode, preset.cardAlpha, preset.panelAlpha)
+                )
             },
             onShowHint = hintState::show,
             colors = colors

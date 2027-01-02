@@ -13,6 +13,8 @@ import androidx.core.view.accessibility.AccessibilityNodeInfoCompat
 import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.view.animation.DecelerateInterpolator
+import com.example.globalminusone.data.policy.BALL_POS_MAX_PERCENT
+import com.example.globalminusone.data.policy.BALL_POS_MIN_PERCENT
 import com.example.globalminusone.data.policy.BallSwipeDirection
 import kotlin.math.PI
 import kotlin.math.abs
@@ -87,13 +89,17 @@ internal fun computeBallPercentFromWindowOrigin(
     radiusDp: Int,
     density: Float
 ): Pair<Float, Float> {
-    val visualSizePx = (radiusDp * 2 * density).roundToInt().coerceAtLeast(1)
-    val padPx = (BALL_HALO_PADDING_DP * density).roundToInt().coerceAtLeast(0)
+    val safeDensity = density.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val safeRadiusDp = radiusDp.coerceAtLeast(1)
+    val visualSizePx = (safeRadiusDp * 2 * safeDensity).roundToInt().coerceAtLeast(1)
+    val padPx = (BALL_HALO_PADDING_DP * safeDensity).roundToInt().coerceAtLeast(0)
     val maxX = (screenWidth - visualSizePx).coerceAtLeast(1).toFloat()
     val maxY = (screenHeight - visualSizePx).coerceAtLeast(1).toFloat()
     val visualX = (windowX + padPx).toFloat()
     val visualY = (windowY + padPx).toFloat()
-    return (visualX / maxX).coerceIn(0.02f, 0.98f) to (visualY / maxY).coerceIn(0.02f, 0.98f)
+    val xPct = (visualX / maxX).takeIf { it.isFinite() }?.coerceIn(BALL_POS_MIN_PERCENT, BALL_POS_MAX_PERCENT) ?: 0.5f
+    val yPct = (visualY / maxY).takeIf { it.isFinite() }?.coerceIn(BALL_POS_MIN_PERCENT, BALL_POS_MAX_PERCENT) ?: 0.5f
+    return xPct to yPct
 }
 
 /** Smooth hyperbolic rubber-band displacement for pre-release directional gesture feedback. */

@@ -37,6 +37,8 @@ internal class PanelSessionUiState(
     var previewPanelTheme by mutableStateOf<ThemeConfig?>(null)
     var panelGeometryExpanded by mutableStateOf(false)
     var triggerZoneExpanded by mutableStateOf(false)
+    var triggerZoneInitialSpotId by mutableStateOf<String?>(null)
+    var triggerZoneSelectionToken by mutableIntStateOf(0)
     var panelNumbersOpen by mutableStateOf(false)
     var showQuickToolsPopup by mutableStateOf(false)
     var isDraggingPanelGeometry by mutableStateOf(false)
@@ -65,6 +67,9 @@ internal class PanelSessionUiState(
     var editingComponentPageId by mutableStateOf<String?>(null)
     var showEditExitConfirmation by mutableStateOf(false)
     var afterEditExit by mutableStateOf<(() -> Unit)?>(null)
+    internal var activeComponentEditorDismissHandler: (() -> Unit)? = null
+    internal var activeSubPanelEditorDismissHandler: (() -> Unit)? = null
+    internal var activeTriggerZoneCancelHandler: (() -> Unit)? = null
 
     fun hasOpenBlockingOverlay(editingSubPanelId: String?): Boolean =
         showNineKeyMenu || showQuickToolsPopup || showAddComponent || showThemeAppearance ||
@@ -140,35 +145,83 @@ internal class PanelSessionUiState(
         return true
     }
 
-    fun togglePanelGeometryOverlay(allowLayoutEdit: () -> Boolean = { true }) {
-        togglePanelGeometryOverlayWithCommit(allowLayoutEdit = allowLayoutEdit, onCommitPreview = null)
+    private fun commitAndClosePanelGeometry(
+        allowLayoutEdit: () -> Boolean,
+        onCommitPreview: ((ThemeConfig) -> Boolean)?
+    ): Boolean {
+        val pendingPreview = previewPanelTheme
+        if (pendingPreview != null && onCommitPreview != null) {
+            if (!allowLayoutEdit()) return false
+            if (!onCommitPreview(pendingPreview)) return false
+        }
+        panelGeometryExpanded = false
+        previewPanelTheme = null
+        return true
     }
+
+    private fun closeTriggerZoneOverlayImmediate() {
+        triggerZoneExpanded = false
+        triggerZoneInitialSpotId = null
+    }
+
+    fun togglePanelGeometryOverlay(allowLayoutEdit: () -> Boolean = { true }): Boolean =
+        togglePanelGeometryOverlayWithCommit(allowLayoutEdit = allowLayoutEdit, onCommitPreview = null)
 
     fun togglePanelGeometryOverlayWithCommit(
         allowLayoutEdit: () -> Boolean = { true },
-        onCommitPreview: ((ThemeConfig) -> Unit)? = null
-    ) {
-        if (!panelGeometryExpanded && !allowLayoutEdit()) return
-        if (panelGeometryExpanded) {
-            val pendingPreview = previewPanelTheme
-            panelGeometryExpanded = false
-            previewPanelTheme = null
-            if (pendingPreview != null && onCommitPreview != null && allowLayoutEdit()) {
-                onCommitPreview(pendingPreview)
-            }
-        } else {
+        onCommitPreview: ((ThemeConfig) -> Boolean)? = null
+    ): Boolean {
+        if (!panelGeometryExpanded) {
+            if (!allowLayoutEdit()) return false
             panelGeometryExpanded = true
-            triggerZoneExpanded = false
+            closeTriggerZoneOverlayImmediate()
+            return true
         }
+        return commitAndClosePanelGeometry(allowLayoutEdit, onCommitPreview)
     }
 
-    fun toggleTriggerZoneOverlay(allowLayoutEdit: () -> Boolean = { true }) {
-        if (!triggerZoneExpanded && !allowLayoutEdit()) return
-        triggerZoneExpanded = !triggerZoneExpanded
-        if (triggerZoneExpanded) {
-            panelGeometryExpanded = false
-            previewPanelTheme = null
+    fun openTriggerZoneOverlay(
+        targetSpotId: String? = null,
+        allowLayoutEdit: () -> Boolean = { true },
+        onCommitPreview: ((ThemeConfig) -> Boolean)? = null
+    ): Boolean {
+        if (!allowLayoutEdit()) return false
+        if ((panelGeometryExpanded || previewPanelTheme != null) &&
+            !commitAndClosePanelGeometry(allowLayoutEdit, onCommitPreview)
+        ) {
+            return false
         }
+        triggerZoneInitialSpotId = targetSpotId?.takeIf { it.isNotBlank() }
+        triggerZoneSelectionToken += 1
+        triggerZoneExpanded = true
+        panelGeometryExpanded = false
+        panelNumbersOpen = false
+        previewPanelTheme = null
+        return true
+    }
+
+    fun toggleTriggerZoneOverlay(allowLayoutEdit: () -> Boolean = { true }): Boolean =
+        toggleTriggerZoneOverlayWithCommit(allowLayoutEdit = allowLayoutEdit, onCommitPreview = null)
+
+    fun toggleTriggerZoneOverlayWithCommit(
+        allowLayoutEdit: () -> Boolean = { true },
+        onCommitPreview: ((ThemeConfig) -> Boolean)? = null
+    ): Boolean {
+        if (!triggerZoneExpanded && !allowLayoutEdit()) return false
+        if (triggerZoneExpanded) {
+            val guardedCancel = activeTriggerZoneCancelHandler
+            if (guardedCancel != null) {
+                guardedCancel()
+            } else {
+                closeTriggerZoneOverlayImmediate()
+            }
+            return true
+        }
+        return openTriggerZoneOverlay(
+            targetSpotId = null,
+            allowLayoutEdit = allowLayoutEdit,
+            onCommitPreview = onCommitPreview
+        )
     }
 
     fun openGlobalAppearanceModal(pageId: String? = null) {
@@ -182,13 +235,17 @@ internal class PanelSessionUiState(
         previewPanelTheme = null
         panelGeometryExpanded = false
         triggerZoneExpanded = false
+        triggerZoneInitialSpotId = null
         panelNumbersOpen = false
         isDraggingPanelGeometry = false
+        activeTriggerZoneCancelHandler = null
     }
 
     fun onLayoutLocked(subPanelNav: SubPanelNavigationController) {
         commandSheetReturn.clear()
         clearEditToolOverlays()
+        activeComponentEditorDismissHandler = null
+        activeSubPanelEditorDismissHandler = null
         showAddComponent = false
         clearAddComponentTarget()
         showDeletePageConfirm = false
@@ -241,6 +298,8 @@ internal class PanelSessionUiState(
         pendingBackupPageImport = null
         showEditExitConfirmation = false
         afterEditExit = null
+        activeComponentEditorDismissHandler = null
+        activeSubPanelEditorDismissHandler = null
     }
 
     fun clearAddComponentTarget() {
@@ -308,9 +367,9 @@ internal class PanelSessionUiState(
     }
 
     fun finishEditing(repository: MinusOneRepository, save: Boolean): Boolean {
+        if (!repository.finishPanelEdit(save)) return false
         val followUp = afterEditExit
         afterEditExit = null
-        if (!repository.finishPanelEdit(save)) return false
         pageViewports.finishEditing(save)
         followUp?.invoke()
         return true
@@ -334,10 +393,10 @@ internal class PanelSessionUiState(
     fun handleEditStudioDone(
         repository: MinusOneRepository,
         allowLayoutEdit: () -> Boolean = { true },
-        onCommitPreview: ((ThemeConfig) -> Unit)? = null
+        onCommitPreview: ((ThemeConfig) -> Boolean)? = null
     ) {
         when {
-            triggerZoneExpanded -> triggerZoneExpanded = false
+            triggerZoneExpanded -> activeTriggerZoneCancelHandler?.invoke() ?: closeTriggerZoneOverlayImmediate()
             panelGeometryExpanded -> togglePanelGeometryOverlayWithCommit(allowLayoutEdit, onCommitPreview)
             else -> requestFinishEditing(repository)
         }
@@ -369,11 +428,14 @@ internal class PanelSessionUiState(
     fun handleEditorBack(
         repository: MinusOneRepository,
         subPanelNav: SubPanelNavigationController,
-        activeScopeId: String
+        activeScopeId: String,
+        allowLayoutEdit: () -> Boolean = { true },
+        onCommitPreview: ((ThemeConfig) -> Boolean)? = null,
+        onRequestExitSubPanel: (() -> Boolean)? = null
     ): Boolean {
         if (modalHost.dismiss()) return true
         if (dismissTopModal(subPanelNav)) return true
-        if (dismissEditInspectorOverlay()) return true
+        if (dismissEditInspectorOverlay(allowLayoutEdit, onCommitPreview)) return true
         val latest = repository.state.value
         return when {
             latest.hasLinearCardTools() -> {
@@ -384,6 +446,7 @@ internal class PanelSessionUiState(
                 requestFinishEditing(repository)
                 true
             }
+            onRequestExitSubPanel != null -> onRequestExitSubPanel()
             subPanelNav.pop(activeScopeId) -> true
             else -> false
         }
@@ -395,11 +458,13 @@ internal class PanelSessionUiState(
         floatingWindowOpen: Boolean,
         layoutLocked: Boolean,
         isEditMode: Boolean,
+        allowLayoutEdit: () -> Boolean = { true },
+        onCommitPreview: ((ThemeConfig) -> Boolean)? = null,
         onRequestClose: () -> Unit
     ) {
         // A floating workspace closes via its own controls/Back, including dirty-editor checks.
         if (floatingWindowOpen) return
-        if (dismissTapClosableOverlay(subPanelNav, layoutLocked)) return
+        if (dismissTapClosableOverlay(subPanelNav, layoutLocked, allowLayoutEdit, onCommitPreview)) return
         if (isEditMode) {
             if (repository.state.value.selectedComponentId != null) {
                 repository.selectComponent(null)
@@ -417,8 +482,14 @@ internal class PanelSessionUiState(
             showNewPageTypeDialog -> { dismissNewPage(); true }
             pendingBackupPageImport != null -> { pendingBackupPageImport = null; true }
             showEditExitConfirmation -> true // Honors dismissOnBackPress = false; consume Back without closing
-            editingComponent != null -> { dismissComponentEditor(); true }
-            subPanelNav.editingSubPanelId != null -> { subPanelNav.dismissSubPanelEditor(); true }
+            editingComponent != null -> {
+                activeComponentEditorDismissHandler?.invoke() ?: dismissComponentEditor()
+                true
+            }
+            subPanelNav.editingSubPanelId != null -> {
+                activeSubPanelEditorDismissHandler?.invoke() ?: subPanelNav.dismissSubPanelEditor()
+                true
+            }
             showAddComponent -> { dismissAddComponent(); true }
             showThemeAppearance -> { dismissThemeAppearance(); true }
             showNineKeyMenu -> { showNineKeyMenu = false; true }
@@ -427,27 +498,45 @@ internal class PanelSessionUiState(
         }
     }
 
-    private fun dismissEditInspectorOverlay(): Boolean {
+    private fun dismissEditInspectorOverlay(
+        allowLayoutEdit: () -> Boolean = { true },
+        onCommitPreview: ((ThemeConfig) -> Boolean)? = null
+    ): Boolean {
         return when {
             panelNumbersOpen -> { panelNumbersOpen = false; true }
-            triggerZoneExpanded -> { triggerZoneExpanded = false; true }
-            panelGeometryExpanded -> { panelGeometryExpanded = false; previewPanelTheme = null; true }
+            triggerZoneExpanded -> {
+                activeTriggerZoneCancelHandler?.invoke() ?: closeTriggerZoneOverlayImmediate()
+                true
+            }
+            panelGeometryExpanded -> {
+                // Consume the dismiss event even if persistence fails so unsaved preview stays open.
+                commitAndClosePanelGeometry(allowLayoutEdit, onCommitPreview)
+                true
+            }
             else -> false
         }
     }
 
     private fun dismissTapClosableOverlay(
         subPanelNav: SubPanelNavigationController,
-        layoutLocked: Boolean
+        layoutLocked: Boolean,
+        allowLayoutEdit: () -> Boolean = { true },
+        onCommitPreview: ((ThemeConfig) -> Boolean)? = null
     ): Boolean = when {
-        editingComponent != null -> { dismissComponentEditor(); true }
-        subPanelNav.editingSubPanelId != null -> { subPanelNav.dismissSubPanelEditor(); true }
+        editingComponent != null -> {
+            activeComponentEditorDismissHandler?.invoke() ?: dismissComponentEditor()
+            true
+        }
+        subPanelNav.editingSubPanelId != null -> {
+            activeSubPanelEditorDismissHandler?.invoke() ?: subPanelNav.dismissSubPanelEditor()
+            true
+        }
         showNineKeyMenu -> { showNineKeyMenu = false; true }
         showQuickToolsPopup -> { showQuickToolsPopup = false; true }
         showThemeAppearance -> { dismissThemeAppearance(); true }
         showEditExitConfirmation -> true
         !layoutLocked && dismissTapClosableEditModal() -> true
-        else -> dismissEditInspectorOverlay()
+        else -> dismissEditInspectorOverlay(allowLayoutEdit, onCommitPreview)
     }
 
     private fun dismissTapClosableEditModal(): Boolean = when {

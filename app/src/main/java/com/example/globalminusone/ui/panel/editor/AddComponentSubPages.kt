@@ -304,6 +304,9 @@ private fun ShellSaveActionButton(
 @Composable
 internal fun AddComponentAppSubPage(
     installedApps: List<InstalledAppInfo>,
+    loadingApps: Boolean = false,
+    loadError: String? = null,
+    onRetryLoad: (() -> Unit)? = null,
     onAdd: (ComponentItem, String) -> Unit
 ) {
     val context = LocalContext.current
@@ -329,6 +332,24 @@ internal fun AddComponentAppSubPage(
         if (checkingApplication != null) {
             Text("正在检查小窗支持…", style = GmoTypography.hint, color = colors.textSecondary)
         }
+        if (loadError != null && installedApps.isEmpty()) {
+            ScanErrorRetryBanner(
+                message = loadError,
+                retryLabel = "重试读取",
+                colors = colors,
+                onRetry = onRetryLoad
+            )
+            return@Column
+        }
+        if (loadingApps && installedApps.isEmpty()) {
+            Text(
+                text = "正在读取已安装应用列表…",
+                style = GmoTypography.hint,
+                color = colors.textSecondary,
+                modifier = Modifier.padding(8.dp)
+            )
+            return@Column
+        }
         IndexedSelectionList(
             entries = installedApps,
             key = { it.packageName },
@@ -336,52 +357,89 @@ internal fun AddComponentAppSubPage(
             searchText = { "${it.label} ${it.packageName}" },
             modifier = Modifier.weight(1f).fillMaxWidth()
         ) { app ->
-            GmoSectionCard(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(GmoMetricsDp.CARD_RADIUS.dp))
-                    .clickable(enabled = checkingApplication == null) {
-                        val mode = applicationMode
-                        if (mode == AppLaunchMode.NORMAL) {
-                            onAdd(applicationCard(app.packageName, app.label, mode), "已添加应用「${app.label}」")
-                        } else {
-                            checkingApplication = app.packageName
-                            addScope.launch {
-                                try {
-                                    val (target, reason) = resolveFloatingApplicationResult(context, app.packageName, app.label)
-                                    if (target == null) Toast.makeText(context, "不支持独立小窗：${reason ?: "未知原因"}", Toast.LENGTH_LONG).show()
-                                    else onAdd(applicationCard(app.packageName, app.label, mode), "已添加小窗入口「${app.label}」")
-                                } finally { checkingApplication = null }
-                            }
-                        }
-                    },
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                colors = colors
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CachedAppRowIcon(
-                        packageName = app.packageName,
-                        label = app.label,
-                        colors = colors
+            AddComponentAppItemRow(
+                app = app,
+                enabled = checkingApplication == null,
+                colors = colors,
+                onClick = {
+                    handleAddComponentAppClick(
+                        context = context,
+                        scope = addScope,
+                        app = app,
+                        mode = applicationMode,
+                        onCheckingChange = { checkingApplication = it },
+                        onAdd = onAdd
                     )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = app.label,
-                            color = colors.textPrimary,
-                            fontSize = 13.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = app.packageName,
-                            color = colors.textSecondary,
-                            style = GmoTypography.hint,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                 }
+            )
+        }
+    }
+}
+
+private fun handleAddComponentAppClick(
+    context: android.content.Context,
+    scope: kotlinx.coroutines.CoroutineScope,
+    app: InstalledAppInfo,
+    mode: AppLaunchMode,
+    onCheckingChange: (String?) -> Unit,
+    onAdd: (ComponentItem, String) -> Unit
+) {
+    if (mode == AppLaunchMode.NORMAL) {
+        onAdd(applicationCard(app.packageName, app.label, mode), "已添加应用「${app.label}」")
+        return
+    }
+    onCheckingChange(app.packageName)
+    scope.launch {
+        try {
+            val (target, reason) = resolveFloatingApplicationResult(context, app.packageName, app.label)
+            if (target == null) {
+                Toast.makeText(context, "不支持独立小窗：${reason ?: "未知原因"}", Toast.LENGTH_LONG).show()
+            } else {
+                onAdd(applicationCard(app.packageName, app.label, mode), "已添加小窗入口「${app.label}」")
+            }
+        } finally {
+            onCheckingChange(null)
+        }
+    }
+}
+
+@Composable
+private fun AddComponentAppItemRow(
+    app: InstalledAppInfo,
+    enabled: Boolean,
+    colors: GmoColors,
+    onClick: () -> Unit
+) {
+    GmoSectionCard(
+        modifier = Modifier
+            .clip(RoundedCornerShape(GmoMetricsDp.CARD_RADIUS.dp))
+            .clickable(enabled = enabled, onClick = onClick),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        colors = colors
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CachedAppRowIcon(
+                packageName = app.packageName,
+                label = app.label,
+                colors = colors
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = app.label,
+                    color = colors.textPrimary,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = app.packageName,
+                    color = colors.textSecondary,
+                    style = GmoTypography.hint,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -391,6 +449,8 @@ internal fun AddComponentAppSubPage(
 internal fun AddComponentShortcutSubPage(
     shortcutSnapshot: DeviceShortcutsSnapshot?,
     loadingShortcuts: Boolean,
+    scanError: String? = null,
+    onRetryScan: (() -> Unit)? = null,
     onSelectAction: (ActionPickerKind, String?) -> Unit,
     onOpenShell: () -> Unit,
     onAdd: (ComponentItem, String) -> Unit
@@ -426,14 +486,28 @@ internal fun AddComponentShortcutSubPage(
         ShortcutSearchWell(query = shortcutQuery, colors = colors) { shortcutQuery = it }
         LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             item(key = "create_shortcut_picker") {
+                val providerSubtitle = when {
+                    snap != null -> "已发现 ${snap.createProviders.size} 个真实生成器 · 支持微信/支付宝/系统设置页等"
+                    scanError != null -> "本机生成器列表读取失败，仍可直接打开系统快捷选择器"
+                    else -> "正在扫描本机 ACTION_CREATE_SHORTCUT 提供方…"
+                }
                 ShortcutHighlightActionCard(
                     icon = Icons.Rounded.Add,
                     title = "浏览本机应用快捷方式生成器",
-                    subtitle = if (snap == null) "正在扫描本机 ACTION_CREATE_SHORTCUT 提供方…"
-                    else "已发现 ${snap.createProviders.size} 个真实生成器 · 支持微信/支付宝/系统设置页等",
+                    subtitle = providerSubtitle,
                     colors = colors,
                     onClick = { onSelectAction(ActionPickerKind.CREATE_SHORTCUT, null) }
                 )
+            }
+            if (scanError != null) {
+                item(key = "shortcut_scan_error") {
+                    ScanErrorRetryBanner(
+                        message = scanError,
+                        retryLabel = "重试扫描",
+                        colors = colors,
+                        onRetry = onRetryScan
+                    )
+                }
             }
 
             if (filteredHostShortcuts.isNotEmpty()) {
@@ -673,6 +747,48 @@ private fun ShortcutHighlightActionCard(
             Column(modifier = Modifier.weight(1f)) {
                 Text(title, color = colors.textPrimary, style = GmoTypography.rowLabel, fontWeight = FontWeight.SemiBold)
                 Text(subtitle, color = colors.textSecondary, style = GmoTypography.hint)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ScanErrorRetryBanner(
+    message: String,
+    retryLabel: String,
+    colors: GmoColors,
+    onRetry: (() -> Unit)?
+) {
+    GmoSectionCard(
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        colors = colors
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = message,
+                color = colors.destructive,
+                style = GmoTypography.hint,
+                modifier = Modifier.weight(1f)
+            )
+            if (onRetry != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(GmoMetricsDp.PILL_RADIUS.dp))
+                        .background(colors.accentSoft)
+                        .clickable(onClick = onRetry)
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = retryLabel,
+                        color = colors.accentText,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
     }

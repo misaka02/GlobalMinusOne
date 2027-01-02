@@ -19,6 +19,8 @@ import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerSide
 import com.example.globalminusone.data.operations.resolveSubPanelTheme
 import com.example.globalminusone.data.policy.ActivePanelSession
+import com.example.globalminusone.data.policy.MAX_TRIGGER_SWIPE_DP
+import com.example.globalminusone.data.policy.MIN_TRIGGER_SWIPE_DP
 import com.example.globalminusone.data.policy.TriggerSpotConfig
 import com.example.globalminusone.data.policy.TriggerSpotType
 import com.example.globalminusone.data.policy.buildActivePanelSession
@@ -112,8 +114,8 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
     fun publishOverlayLayerStatus() {
         repository.updateOverlayLayerStatus(
             collectMultiSpotOverlayLayerStatus(
-                repository.state.value, host.panelHost, edgeSpotSlots.values,
-                ballSpotSlots.values, isSystemAdvancedProtectionEnabled(context)
+                repository.state.value, host.panelHost, edgeSpotSlots,
+                ballSpotSlots, isSystemAdvancedProtectionEnabled(context)
             )
         )
     }
@@ -134,7 +136,7 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
                 expandedEntries.add(spot to edge)
             }
         }
-        edgeSpotSlots.keys.filter { it !in activeSlotKeys }.forEach { edgeSpotSlots.remove(it)?.remove() }
+        evictOverlaySlots(edgeSpotSlots, shouldRemove = { it !in activeSlotKeys }) { it.remove() }
         expandedEntries.forEach { (spot, edge) ->
             ensureOrUpdateEdgeTrigger(spot, edge, screenWidth, screenHeight, config, accTarget)
         }
@@ -144,8 +146,7 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
 
     fun recreateSuspensionBallAfterMouseFailure() {
         if (host.destroying || ballSpotSlots.values.none { it.view != null }) return
-        ballSpotSlots.values.forEach { it.remove() }
-        ballSpotSlots.clear()
+        evictOverlaySlots(ballSpotSlots) { it.remove() }
         updateSuspensionBallView()
         repository.setOverlayServiceRunning(host.panelAttached && areTriggersReady(repository.state.value.triggerConfig))
     }
@@ -158,7 +159,7 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
             resolveEffectiveTriggerSpots(state).filter { it.enabled && it.spotType == TriggerSpotType.FLOATING_BALL }
         } else emptyList()
         val activeIds = ballSpots.mapTo(HashSet()) { it.id }
-        ballSpotSlots.keys.filter { it !in activeIds }.forEach { ballSpotSlots.remove(it)?.remove() }
+        evictOverlaySlots(ballSpotSlots, shouldRemove = { it !in activeIds }) { it.remove() }
         if (ballSpots.isEmpty()) {
             host.accessibilityMouse?.exit(); updateTriggerViewsVisibility(configOverride); publishOverlayLayerStatus(); return
         }
@@ -231,10 +232,8 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
     }
 
     fun removeAll() {
-        edgeSpotSlots.values.forEach { it.remove() }
-        edgeSpotSlots.clear()
-        ballSpotSlots.values.forEach { it.remove() }
-        ballSpotSlots.clear()
+        evictOverlaySlots(edgeSpotSlots) { it.remove() }
+        evictOverlaySlots(ballSpotSlots) { it.remove() }
     }
 
     private fun ensureOrUpdateEdgeTrigger(
@@ -249,7 +248,7 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
         val slot = edgeSpotSlots.getOrPut(slotKey) {
             AndroidManagedOverlaySlot(context, host.windowManager) { v -> v.updateGestureExclusion(false) }
         }
-        if (slot.view != null && slot.view?.position != safeEdge) slot.remove()
+        if (slot.view != null && slot.view?.position != safeEdge && !slot.remove()) return
         val projected = spotToTriggerConfig(spot, baseConfig, edgeOverride = safeEdge)
         val params = getTriggerLayoutParams(safeEdge, screenWidth, screenHeight, projected)
         val edgeHost = createEdgeSpotHost(spot.id, safeEdge)
@@ -347,7 +346,17 @@ internal class TriggerOverlayCoordinator(private val host: TriggerOverlayCoordin
                 resolveSpotOrFallback(st, spotId)?.let { spotToSuspensionBallConfig(it, st.suspensionBallConfig) }
                     ?: st.suspensionBallConfig
             }
-        override val triggerConfig: TriggerConfig get() = repository.state.value.triggerConfig
+        override val triggerConfig: TriggerConfig
+            get() = repository.state.value.let { st ->
+                val spotMinSwipe = resolveSpotOrFallback(st, spotId)?.minimumSwipeDistanceDp
+                if (spotMinSwipe != null) {
+                    st.triggerConfig.copy(
+                        minimumSwipeDistanceDp = spotMinSwipe.coerceIn(MIN_TRIGGER_SWIPE_DP, MAX_TRIGGER_SWIPE_DP)
+                    )
+                } else {
+                    st.triggerConfig
+                }
+            }
         override val destroying: Boolean get() = host.destroying
         override val mouseActive: Boolean? get() = host.accessibilityMouse?.active
         override fun enterMouse(view: View): Boolean? = host.accessibilityMouse?.enter(view)
@@ -538,6 +547,25 @@ private fun applyEdgeOrBallVisibility(
         view.visibility = View.GONE
         (view as? EdgeTriggerView)?.updateGestureExclusion(false)
     }
+}
+
+internal fun <K, S> evictOverlaySlots(
+    slots: MutableMap<K, S>,
+    shouldRemove: (K) -> Boolean = { true },
+    removeSlot: (S) -> Boolean
+): Int {
+    var retainedCount = 0
+    val iterator = slots.entries.iterator()
+    while (iterator.hasNext()) {
+        val (key, slot) = iterator.next()
+        if (!shouldRemove(key)) continue
+        if (removeSlot(slot)) {
+            iterator.remove()
+        } else {
+            retainedCount += 1
+        }
+    }
+    return retainedCount
 }
 
 internal fun shouldAutoClosePanelDuringVisibilitySync(

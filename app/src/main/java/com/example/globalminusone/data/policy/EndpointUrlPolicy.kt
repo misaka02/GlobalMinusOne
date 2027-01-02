@@ -73,7 +73,7 @@ internal object EndpointUrlPolicy {
         } catch (e: SecurityException) {
             return Result.failure(IllegalStateException("缺少校验本地主机地址的权限", e))
         }
-        if (resolved.isEmpty() || !resolved.all(::isPrivateOrLocalInetAddress)) {
+        if (resolved.isEmpty() || !resolved.all(::isCleartextAllowedInetAddress)) {
             return Result.failure(IllegalArgumentException(publicHttpsMessage))
         }
         return Result.success(parsed)
@@ -81,7 +81,7 @@ internal object EndpointUrlPolicy {
 
     /**
      * Validates an HTTP redirect target so remote servers can never bounce downloads onto
-     * loopback, RFC-1918, link-local, or mDNS internal endpoints.
+     * loopback, RFC-1918, link-local, 0.0.0.0/8, CGNAT 100.64.0.0/10, or mDNS internal endpoints.
      */
     fun verifyRedirectTarget(
         originUrl: URL,
@@ -95,7 +95,7 @@ internal object EndpointUrlPolicy {
         val targetHost = stripBracketsAndZone(targetUrl.host.orEmpty())
         if (isSameHttpOrigin(originUrl, originHost, targetUrl, targetHost)) return Result.success(targetUrl)
 
-        val rejection: Throwable? = if (isLoopbackOrPrivateLiteral(targetHost) || isMdnsLocalHostname(targetHost)) {
+        val rejection: Throwable? = if (isBlockedRedirectLiteral(targetHost) || isMdnsLocalHostname(targetHost)) {
             IllegalArgumentException("安全限制：禁止重定向至本地或内网地址")
         } else {
             resolveCrossOriginRedirectRejection(targetHost, resolver) { addr ->
@@ -112,9 +112,25 @@ internal object EndpointUrlPolicy {
         if (host.isEmpty()) return false
         if (host == "localhost") return true
         val ipv4 = parseIpv4BytesOrNull(host)
+        if (ipv4 != null) return isCleartextAllowedIpv4(ipv4)
+        val ipv6 = parseIpv6BytesOrNull(host) ?: return false
+        return isCleartextAllowedIpv6(ipv6)
+    }
+
+    private fun isBlockedRedirectLiteral(rawHost: String): Boolean {
+        val host = stripBracketsAndZone(rawHost)
+        if (host.isEmpty()) return false
+        if (host == "localhost") return true
+        val ipv4 = parseIpv4BytesOrNull(host)
         if (ipv4 != null) return isPrivateOrLoopbackIpv4(ipv4)
         val ipv6 = parseIpv6BytesOrNull(host) ?: return false
         return isPrivateOrLoopbackIpv6(ipv6)
+    }
+
+    private fun isCleartextAllowedInetAddress(address: InetAddress): Boolean = when (address) {
+        is Inet4Address -> isCleartextAllowedIpv4(address.address)
+        is Inet6Address -> isCleartextAllowedIpv6(address.address)
+        else -> false
     }
 
     fun isPrivateOrLocalInetAddress(address: InetAddress): Boolean = when (address) {
@@ -187,7 +203,7 @@ internal object EndpointUrlPolicy {
         return if (zoneIdx >= 0) unbracketed.substring(0, zoneIdx) else unbracketed
     }
 
-    private fun isPrivateOrLoopbackIpv4(bytes: ByteArray): Boolean {
+    private fun isCleartextAllowedIpv4(bytes: ByteArray): Boolean {
         if (bytes.size != 4) return false
         val b0 = bytes[0].toInt() and 0xFF
         val b1 = bytes[1].toInt() and 0xFF
@@ -197,8 +213,33 @@ internal object EndpointUrlPolicy {
             (b0 == 169 && b1 == 254)
     }
 
+    private fun isPrivateOrLoopbackIpv4(bytes: ByteArray): Boolean {
+        if (bytes.size != 4) return false
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        return b0 == 0 ||
+            (b0 == 100 && (b1 and 0xC0) == 64) ||
+            isCleartextAllowedIpv4(bytes)
+    }
+
+    private fun isCleartextAllowedIpv6(bytes: ByteArray): Boolean {
+        if (bytes.size != 16) return false
+        val isLoopback = (0 until 15).all { bytes[it].toInt() == 0 } && (bytes[15].toInt() and 0xFF) == 1
+        if (isLoopback) return true
+        val b0 = bytes[0].toInt() and 0xFF
+        val b1 = bytes[1].toInt() and 0xFF
+        val isLinkLocal = b0 == 0xFE && (b1 and 0xC0) == 0x80
+        val isUniqueLocal = (b0 and 0xFE) == 0xFC
+        val isIpv4Mapped = (0 until 10).all { bytes[it].toInt() == 0 } &&
+            (bytes[10].toInt() and 0xFF) == 0xFF &&
+            (bytes[11].toInt() and 0xFF) == 0xFF
+        return isLinkLocal || isUniqueLocal || (isIpv4Mapped && isCleartextAllowedIpv4(bytes.copyOfRange(12, 16)))
+    }
+
     private fun isPrivateOrLoopbackIpv6(bytes: ByteArray): Boolean {
         if (bytes.size != 16) return false
+        val isUnspecified = bytes.all { it.toInt() == 0 }
+        if (isUnspecified) return true
         val isLoopback = (0 until 15).all { bytes[it].toInt() == 0 } && (bytes[15].toInt() and 0xFF) == 1
         if (isLoopback) return true
         val b0 = bytes[0].toInt() and 0xFF

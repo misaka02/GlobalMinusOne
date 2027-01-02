@@ -49,16 +49,18 @@ internal fun WebDavConfigDialog(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var serverUrl by remember(initial) { mutableStateOf(initial.serverUrl) }
-    var username by remember(initial) { mutableStateOf(initial.username) }
-    var password by remember(initial) { mutableStateOf(initial.password) }
-    var remotePath by remember(initial) { mutableStateOf(initial.remotePath.ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH }) }
-    var passphrase by remember(initial) { mutableStateOf(initial.encryptionPassphrase) }
-    var historyRetention by remember(initial) { mutableIntStateOf(sanitizeHistoryRetentionCount(initial.historyRetentionCount)) }
+    var serverUrl by remember { mutableStateOf(initial.serverUrl) }
+    var username by remember { mutableStateOf(initial.username) }
+    var password by remember { mutableStateOf(initial.password) }
+    var remotePath by remember { mutableStateOf(initial.remotePath.ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH }) }
+    var passphrase by remember { mutableStateOf(initial.encryptionPassphrase) }
+    var historyRetention by remember { mutableIntStateOf(sanitizeHistoryRetentionCount(initial.historyRetentionCount)) }
     var selectedPresetHint by remember { mutableStateOf<String?>(null) }
     var testStatus by remember { mutableStateOf<String?>(null) }
+    var testStatusIsError by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
+    var attemptedSubmit by remember { mutableStateOf(false) }
 
     fun buildDraft() = initial.copy(
         serverUrl = serverUrl.trim(), username = username.trim(), password = password,
@@ -79,18 +81,21 @@ internal fun WebDavConfigDialog(
             WebDavConfigConfirmActions(
                 testing = testing,
                 saving = saving,
-                canTest = validation.canTest,
-                canSave = validation.canSave,
                 onTest = {
+                    attemptedSubmit = true
                     launchWebDavTest(
                         scope = scope,
                         busy = testing || saving,
                         draft = buildDraft(),
                         onTestingChanged = { testing = it },
-                        onStatus = { testStatus = it }
+                        onStatus = { msg, isErr ->
+                            testStatus = msg
+                            testStatusIsError = isErr
+                        }
                     )
                 },
                 onSave = {
+                    attemptedSubmit = true
                     launchWebDavSave(
                         scope = scope,
                         context = context,
@@ -98,7 +103,10 @@ internal fun WebDavConfigDialog(
                         updated = buildDraft(),
                         onSavingChanged = { saving = it },
                         onSaved = onSave,
-                        onValidationError = { testStatus = it },
+                        onValidationError = {
+                            testStatus = it
+                            testStatusIsError = true
+                        },
                         onSaveError = onSaveError
                     )
                 }
@@ -112,11 +120,12 @@ internal fun WebDavConfigDialog(
             remotePath = remotePath, onRemotePathChange = { remotePath = it },
             passphrase = passphrase, onPassphraseChange = { passphrase = it },
             enabled = !dialogBusy,
-            serverUrlError = if (serverUrl.isNotEmpty()) validation.serverUrlError else null,
+            serverUrlError = if (attemptedSubmit || serverUrl.isNotEmpty()) validation.serverUrlError else null,
             remotePathError = validation.remotePathError,
-            passphraseError = if (passphrase.isNotEmpty()) validation.passphraseError else null,
-            inlineBlockReason = validation.firstError(),
+            passphraseError = if (attemptedSubmit || passphrase.isNotEmpty()) validation.passphraseError else null,
+            inlineBlockReason = if (attemptedSubmit) validation.firstError() else null,
             testStatus = testStatus,
+            testStatusIsError = testStatusIsError,
             headerContent = {
                 WebDavPresetSelectorRow(serverUrl, selectedPresetHint, enabled = !dialogBusy) { preset ->
                     serverUrl = preset.serverUrl; remotePath = preset.remotePath; selectedPresetHint = preset.hint
@@ -134,22 +143,23 @@ private fun launchWebDavTest(
     busy: Boolean,
     draft: WebDavSyncConfig,
     onTestingChanged: (Boolean) -> Unit,
-    onStatus: (String) -> Unit
+    onStatus: (String, Boolean) -> Unit
 ) {
     if (busy) return
     val validation = validateWebDavConfigInput(draft.serverUrl, draft.remotePath, draft.encryptionPassphrase)
     if (!validation.canTest) {
-        onStatus(validation.serverUrlError ?: validation.remotePathError ?: "WebDAV 配置格式无效")
+        onStatus(validation.serverUrlError ?: validation.remotePathError ?: "WebDAV 配置格式无效", true)
         return
     }
     val sanitizedDraft = draft.copy(
         remotePath = validation.normalizedRemotePath.ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH }
     )
     onTestingChanged(true)
-    onStatus("正在测试连接…")
+    onStatus("正在测试连接…", false)
     scope.launch {
         try {
-            onStatus(testWebDavDraftSafely(sanitizedDraft))
+            val (msg, isErr) = testWebDavDraftSafely(sanitizedDraft)
+            onStatus(msg, isErr)
         } finally {
             onTestingChanged(false)
         }
@@ -186,10 +196,13 @@ private fun launchWebDavSave(
     }
 }
 
-private suspend fun testWebDavDraftSafely(draft: WebDavSyncConfig): String =
+private suspend fun testWebDavDraftSafely(draft: WebDavSyncConfig): Pair<String, Boolean> =
     runCatchingCancellable {
-        WebDavSyncClient.testConnection(draft).getOrElse { it.message ?: "连接失败" }
-    }.getOrElse { it.message ?: "连接失败" }
+        WebDavSyncClient.testConnection(draft).fold(
+            onSuccess = { it to false },
+            onFailure = { (it.message ?: "连接失败") to true }
+        )
+    }.getOrElse { (it.message ?: "连接失败") to true }
 
 private suspend fun saveWebDavDraftSafely(
     context: android.content.Context,
@@ -204,13 +217,11 @@ private suspend fun saveWebDavDraftSafely(
 private fun FlowRowScope.WebDavConfigConfirmActions(
     testing: Boolean,
     saving: Boolean,
-    canTest: Boolean,
-    canSave: Boolean,
     onTest: () -> Unit,
     onSave: () -> Unit
 ) {
-    SyncActionButton("测试连接", onTest, enabled = !testing && !saving && canTest, style = SYNC_BTN_TEXT)
-    SyncActionButton(if (saving) "保存中…" else "保存", onSave, enabled = !testing && !saving && canSave, style = SYNC_BTN_FILLED)
+    SyncActionButton("测试连接", onTest, enabled = !testing && !saving, style = SYNC_BTN_TEXT)
+    SyncActionButton(if (saving) "保存中…" else "保存", onSave, enabled = !testing && !saving, style = SYNC_BTN_FILLED)
 }
 
 @NonRestartableComposable
@@ -311,6 +322,7 @@ private fun WebDavConfigFormFields(
     passphraseError: String?,
     inlineBlockReason: String?,
     testStatus: String?,
+    testStatusIsError: Boolean,
     headerContent: @Composable () -> Unit = {},
     footerContent: @Composable () -> Unit = {}
 ) {
@@ -329,7 +341,13 @@ private fun WebDavConfigFormFields(
         inlineBlockReason?.let { reason ->
             Text("保存前需完善：$reason", style = MaterialTheme.typography.bodySmall, color = colors.destructive)
         }
-        testStatus?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+        testStatus?.let {
+            Text(
+                it,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (testStatusIsError) colors.destructive else MaterialTheme.colorScheme.primary
+            )
+        }
     }
 }
 

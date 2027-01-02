@@ -308,6 +308,48 @@ internal fun resolveWorkspaceSliderDisplay(
     return currentVal to effectiveText
 }
 
+private class WorkspaceSliderDragSession {
+    var draftValue by mutableStateOf<Float?>(null)
+    private var dragOriginValue: Float? = null
+    private var emittedDuringDrag: Boolean = false
+    private val throttle = SliderDragThrottle()
+
+    fun reset() {
+        draftValue = null
+        dragOriginValue = null
+        emittedDuringDrag = false
+        throttle.reset()
+    }
+
+    fun onDragStep(
+        rawValue: Float,
+        persistedValue: Float,
+        safeRange: ClosedFloatingPointRange<Float>,
+        nowMs: Long,
+        emit: (Float) -> Unit
+    ) {
+        val clamped = sanitizeSliderValue(rawValue, safeRange)
+        if (dragOriginValue == null) dragOriginValue = sanitizeSliderValue(persistedValue, safeRange)
+        draftValue = clamped
+        if (throttle.shouldEmit(nowMs)) {
+            emittedDuringDrag = true
+            emit(clamped)
+        }
+    }
+
+    fun finish(emit: (Float) -> Unit) {
+        val finalVal = draftValue
+        reset()
+        if (finalVal != null) emit(finalVal)
+    }
+
+    fun cancel(emit: (Float) -> Unit) {
+        val rollbackVal = if (emittedDuringDrag) dragOriginValue else null
+        reset()
+        if (rollbackVal != null) emit(rollbackVal)
+    }
+}
+
 @Composable
 internal fun WorkspaceSliderRow(
     title: String,
@@ -322,13 +364,10 @@ internal fun WorkspaceSliderRow(
 ) {
     val colors = GmoTheme.colors
     val latestOnChange by rememberUpdatedState(onValueChange)
-    var draftValue by remember { mutableStateOf<Float?>(null) }
-    val throttle = remember { SliderDragThrottle() }
+    val latestValue by rememberUpdatedState(value)
+    val dragSession = remember { WorkspaceSliderDragSession() }
     LaunchedEffect(enabled) {
-        if (!enabled) {
-            draftValue = null
-            throttle.reset()
-        }
+        if (!enabled) dragSession.reset()
     }
     val safeRange = remember(range) {
         val s = range.start.takeIf { it.isFinite() } ?: 0f
@@ -340,7 +379,7 @@ internal fun WorkspaceSliderRow(
     val (currentVal, effectiveValueText) = resolveWorkspaceSliderDisplay(
         enabled = enabled,
         value = value,
-        draftValue = draftValue,
+        draftValue = dragSession.draftValue,
         valueText = valueText,
         range = safeRange,
         valueTextFormatter = valueTextFormatter
@@ -352,12 +391,7 @@ internal fun WorkspaceSliderRow(
         valueRange = safeRange,
         valueText = effectiveValueText,
         onValueChange = { v ->
-            if (!enabled) return@GmoSlimSliderRow
-            val clamped = sanitizeSliderValue(v, safeRange)
-            draftValue = clamped
-            if (throttle.shouldEmit(SystemClock.elapsedRealtime())) {
-                latestOnChange(clamped)
-            }
+            if (enabled) dragSession.onDragStep(v, latestValue, safeRange, SystemClock.elapsedRealtime(), latestOnChange)
         },
         modifier = modifier,
         step = step,
@@ -366,16 +400,8 @@ internal fun WorkspaceSliderRow(
         showNudgeButtons = true,
         dragPeekEnabled = false,
         onReset = if (enabled) onReset else null,
-        onValueChangeFinished = {
-            val finalVal = draftValue
-            draftValue = null
-            throttle.reset()
-            if (enabled && finalVal != null) latestOnChange(finalVal)
-        },
-        onValueChangeCancelled = {
-            draftValue = null
-            throttle.reset()
-        },
+        onValueChangeFinished = { if (enabled) dragSession.finish(latestOnChange) else dragSession.reset() },
+        onValueChangeCancelled = { if (enabled) dragSession.cancel(latestOnChange) else dragSession.reset() },
         colors = colors
     )
 }

@@ -24,6 +24,17 @@ import com.example.globalminusone.data.backup.WebDavSyncCredentialsStore
 import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.shared.GmoCompactSwitch
 
+import java.util.concurrent.atomic.AtomicLong
+
+internal class WebDavAutoSyncToggleGuard {
+    private val generation = AtomicLong(0L)
+
+    fun nextToken(): Long = generation.incrementAndGet()
+
+    fun shouldApplyRollback(token: Long, currentChecked: Boolean, failedTarget: Boolean): Boolean =
+        generation.get() == token && currentChecked == failedTarget
+}
+
 @NonRestartableComposable @Composable
 internal fun WebDavAutoSyncEntryRow(
     config: WebDavSyncConfig,
@@ -34,6 +45,7 @@ internal fun WebDavAutoSyncEntryRow(
     val context = LocalContext.current
     val appContext = context.applicationContext
     val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val toggleGuard = remember { WebDavAutoSyncToggleGuard() }
     val latestConfig by rememberUpdatedState(config)
     val latestOnConfigChange by rememberUpdatedState(onConfigChange)
     val ready = config.serverUrl.isNotBlank() && config.encryptionPassphrase.length >= 6
@@ -54,14 +66,15 @@ internal fun WebDavAutoSyncEntryRow(
             checked = config.autoSyncWifiEnabled,
             enabled = enabled && ready,
             onCheckedChange = { checked ->
+                val token = toggleGuard.nextToken()
                 onConfigChange(config.copy(autoSyncWifiEnabled = checked))
                 WebDavSyncCredentialsStore.setAutoSyncWifiEnabled(context, checked) { persisted ->
                     if (!persisted) {
                         mainHandler.post {
-                            if (latestConfig.autoSyncWifiEnabled == checked) {
+                            if (toggleGuard.shouldApplyRollback(token, latestConfig.autoSyncWifiEnabled, checked)) {
                                 latestOnConfigChange(latestConfig.copy(autoSyncWifiEnabled = !checked))
+                                Toast.makeText(appContext, "自动同步开关保存失败", Toast.LENGTH_SHORT).show()
                             }
-                            Toast.makeText(appContext, "自动同步开关保存失败", Toast.LENGTH_SHORT).show()
                         }
                     }
                 }

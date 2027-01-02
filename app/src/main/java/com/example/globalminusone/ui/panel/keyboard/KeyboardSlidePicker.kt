@@ -246,6 +246,23 @@ internal fun Modifier.keyboardSlidePickerGestures(
     }
 }
 
+internal fun resolveSlidePreviewBubbleOffset(
+    hoveredCenterX: Float,
+    hoveredTop: Float,
+    bubbleWidthPx: Int,
+    bubbleHeightPx: Int,
+    containerWidthPx: Int,
+    liftGapPx: Float
+): IntOffset {
+    val safeW = bubbleWidthPx.coerceAtLeast(0)
+    val safeH = bubbleHeightPx.coerceAtLeast(0)
+    val safeGap = if (liftGapPx.isFinite()) liftGapPx.coerceAtLeast(0f) else 0f
+    val maxLeft = (containerWidthPx - safeW).coerceAtLeast(0)
+    val rawLeft = if (hoveredCenterX.isFinite()) (hoveredCenterX - safeW * 0.5f).roundToInt() else 0
+    val rawTop = if (hoveredTop.isFinite()) (hoveredTop - safeH - safeGap).roundToInt() else 0
+    return IntOffset(rawLeft.coerceIn(0, maxLeft), rawTop.coerceAtLeast(0))
+}
+
 @Composable
 internal fun KeyboardSlidePreviewBubble(
     hovered: SlidePickerKeyBounds?,
@@ -260,14 +277,19 @@ internal fun KeyboardSlidePreviewBubble(
     val liftGapPx = with(density) { 6.dp.toPx() }
     val estW = if (bubbleWidthPx > 0) bubbleWidthPx else with(density) { 36.dp.roundToPx() }
     val estH = if (bubbleHeightPx > 0) bubbleHeightPx else with(density) { 36.dp.roundToPx() }
-    val maxLeft = (containerWidthPx - estW).coerceAtLeast(0)
-    val leftPx = (hovered.centerX - estW * 0.5f).roundToInt().coerceIn(0, maxLeft)
-    val topPx = (hovered.top - estH - liftGapPx).roundToInt()
+    val bubbleOffset = resolveSlidePreviewBubbleOffset(
+        hoveredCenterX = hovered.centerX,
+        hoveredTop = hovered.top,
+        bubbleWidthPx = estW,
+        bubbleHeightPx = estH,
+        containerWidthPx = containerWidthPx,
+        liftGapPx = liftGapPx
+    )
 
     Box(
         modifier = Modifier
             .zIndex(12f)
-            .offset { IntOffset(leftPx, topPx) }
+            .offset { bubbleOffset }
             .onSizeChanged {
                 bubbleWidthPx = it.width
                 bubbleHeightPx = it.height

@@ -396,8 +396,8 @@ class StepUi6c1VisualAndInteractionOverhaulTest {
         assertEquals(FolderToolbarSecondaryMode.SELECTED_CHILD, resolveFolderToolbarSecondaryMode(editing = true, locked = false, hasSelectedChild = true))
         assertEquals(2, resolveFolderToolbarVisibleLayerCount(editing = true, locked = false, hasSelectedChild = true))
 
-        // Single search entry: bottom bar hides search button when top header already owns search.
-        assertFalse(shouldShowBottomBarSearchButton(topHeaderHasSearch = true))
+        // Bottom bar always keeps thumb-reachable search button alongside top header search pill.
+        assertTrue(shouldShowBottomBarSearchButton(topHeaderHasSearch = true))
         assertTrue(shouldShowBottomBarSearchButton(topHeaderHasSearch = false))
 
         // FolderReturnState unregisterFolderEditSetter checks setter instance identity (Step UI-6b-2-fix2 P2-A).

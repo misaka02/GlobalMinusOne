@@ -156,7 +156,7 @@ private fun FileActionSheetTile(
 @Composable
 internal fun FileWorkspacePathBar(stack: List<BrowserLocation>, title: String, status: String,
     onBack: () -> Unit, onSegment: (Int) -> Unit, onInput: () -> Unit,
-    quickFilterActive: Boolean = false, onQuickFilter: (() -> Unit)? = null) {
+    quickFilterActive: Boolean = false, onQuickFilter: (() -> Unit)? = null, enabled: Boolean = true) {
     val palette = opaqueFilePalette(LocalPanelPalette.current)
     val pathListState = rememberLazyListState()
     LaunchedEffect(stack.map { it.key }) { if (stack.isNotEmpty()) pathListState.scrollToItem(stack.lastIndex) }
@@ -167,7 +167,7 @@ internal fun FileWorkspacePathBar(stack: List<BrowserLocation>, title: String, s
             verticalAlignment = Alignment.CenterVertically) {
             itemsIndexed(stack, key = { index, location -> "$index:${location.key}" }) { index, segment ->
                 if (index > 0) Text("/", fontSize = 11.sp, color = palette.textSecondary)
-                TextButton(onClick = { onSegment(index) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                TextButton(onClick = { onSegment(index) }, enabled = enabled, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                     modifier = Modifier.heightIn(min = 32.dp).widthIn(max = 200.dp)) {
                     Text(segment.title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 12.sp,
                         color = if (index == stack.lastIndex) palette.accent else palette.textSecondary)
@@ -180,7 +180,7 @@ internal fun FileWorkspacePathBar(stack: List<BrowserLocation>, title: String, s
         Column {
             if (narrow) pathSegments()
             Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
+                IconButton(onClick = onBack, enabled = enabled, modifier = Modifier.size(40.dp)) {
                     Icon(Icons.ArrowBack, "返回上一级", tint = palette.textPrimary, modifier = Modifier.size(19.dp))
                 }
                 Column(Modifier.weight(1f)) {
@@ -189,11 +189,11 @@ internal fun FileWorkspacePathBar(stack: List<BrowserLocation>, title: String, s
                         color = palette.textSecondary, maxLines = if (narrow) 3 else 2, overflow = TextOverflow.Ellipsis)
                 }
                 if (onQuickFilter != null && stack.isNotEmpty()) {
-                    IconButton(onClick = onQuickFilter, modifier = Modifier.size(36.dp)) {
+                    IconButton(onClick = onQuickFilter, enabled = enabled, modifier = Modifier.size(36.dp)) {
                         Icon(Icons.FilterList, "即时过滤", Modifier.size(18.dp), tint = if (quickFilterActive) palette.accent else palette.textSecondary)
                     }
                 }
-                IconButton(onClick = onInput, modifier = Modifier.size(38.dp)) {
+                IconButton(onClick = onInput, enabled = enabled, modifier = Modifier.size(38.dp)) {
                     Icon(Icons.Edit, "输入路径", Modifier.size(18.dp), tint = palette.textSecondary)
                 }
             }

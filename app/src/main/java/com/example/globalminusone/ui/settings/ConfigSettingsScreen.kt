@@ -30,7 +30,9 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -59,7 +61,9 @@ import com.example.globalminusone.data.style.resolveGmoAccentTokens
 import com.example.globalminusone.system.copyTextWithToast
 import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.collectStateSlice
+import com.example.globalminusone.ui.shared.GmoConfirmSpec
 import com.example.globalminusone.ui.shared.GmoHairlineDivider
+import com.example.globalminusone.ui.shared.WorkspaceConfirmDialog
 import com.example.globalminusone.ui.shared.WorkspaceDialogFrame
 
 @Composable
@@ -69,6 +73,7 @@ internal fun ConfigSettingsScreen(
     onConsumePageImportToken: () -> Unit = {},
     onBack: () -> Unit
 ) {
+    val context = LocalContext.current
     val colors = GmoTheme.colors
     val profilesSlice by repository.collectStateSlice { ProfilesSlice(it.profiles, it.activeProfileId) }
     val livePreviewSource by repository.collectStateSlice("config_profile_live_preview") {
@@ -80,7 +85,7 @@ internal fun ConfigSettingsScreen(
 
     var showImportDialog by remember { mutableStateOf(false) }
     var showNewProfileDialog by remember { mutableStateOf(false) }
-    var selectedProfileForDetail by remember { mutableStateOf<ConfigProfile?>(null) }
+    var selectedProfileIdForDetail by remember { mutableStateOf<String?>(null) }
 
     val summaryCache = remember { ConfigProfileSummaryCache() }
     val activeSummary = remember(livePreviewSource) {
@@ -126,7 +131,7 @@ internal fun ConfigSettingsScreen(
                         profile = profile,
                         summary = previewSummary,
                         isActive = isActive,
-                        onClick = { selectedProfileForDetail = profile }
+                        onClick = { selectedProfileIdForDetail = profile.id }
                     )
                 }
             }
@@ -203,16 +208,31 @@ internal fun ConfigSettingsScreen(
         )
     }
 
-    selectedProfileForDetail?.let { p ->
-        val liveProfile = profiles.firstOrNull { it.id == p.id } ?: p
+    val liveSelectedProfile = resolveLiveSelectedProfile(profiles, selectedProfileIdForDetail)
+    LaunchedEffect(selectedProfileIdForDetail, liveSelectedProfile) {
+        if (selectedProfileIdForDetail != null && liveSelectedProfile == null) {
+            selectedProfileIdForDetail = null
+            Toast.makeText(context, "该配置方案已不存在", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    liveSelectedProfile?.let { liveProfile ->
         ProfileDetailActionDialog(
             profile = liveProfile,
             allProfiles = profiles,
             isActive = liveProfile.id == activeProfileId,
             repository = repository,
-            onDismiss = { selectedProfileForDetail = null }
+            onDismiss = { selectedProfileIdForDetail = null }
         )
     }
+}
+
+internal fun resolveLiveSelectedProfile(
+    profiles: List<ConfigProfile>,
+    selectedProfileId: String?
+): ConfigProfile? {
+    val id = selectedProfileId?.takeIf { it.isNotBlank() } ?: return null
+    return profiles.firstOrNull { it.id == id }
 }
 
 internal data class ConfigProfilePagePreview(
@@ -677,6 +697,30 @@ private fun ProfilePageSummaryMiniCard(
     }
 }
 
+/**
+ * Single-submit re-entry guard for synchronous form dialogs: stays locked after success while the
+ * dialog animates out, and unlocks automatically on validation failure, persistence failure, or exception.
+ */
+@androidx.compose.runtime.Stable
+internal class FormSubmitReentryGuard {
+    var isLocked by mutableStateOf(false)
+        private set
+
+    inline fun runSubmit(action: () -> Boolean): Boolean {
+        if (isLocked) return false
+        isLocked = true
+        var succeeded = false
+        try {
+            succeeded = action()
+            return succeeded
+        } finally {
+            if (!succeeded) {
+                isLocked = false
+            }
+        }
+    }
+}
+
 @Composable
 internal fun NewConfigProfileDialog(
     existingProfiles: List<ConfigProfile> = emptyList(),
@@ -687,33 +731,44 @@ internal fun NewConfigProfileDialog(
     val colors = GmoTheme.colors
     var profileName by remember { mutableStateOf("") }
     var attemptedSubmit by remember { mutableStateOf(false) }
+    val submitGuard = remember { FormSubmitReentryGuard() }
     val nameError = validateConfigProfileName(profileName, existingProfiles)
+    val hasDraft = profileName.isNotBlank()
 
     WorkspaceDialogFrame(
         title = "新建配置方案",
         subtitle = "将当前设置与卡片排版保存为新方案",
-        onDismiss = onDismiss,
+        onDismiss = { if (!submitGuard.isLocked) onDismiss() },
+        dismissOnClickOutside = !hasDraft && !submitGuard.isLocked,
+        dismissOnBackPress = !submitGuard.isLocked,
         scrollableContent = true,
         confirmButton = {
             FilledTonalButton(
-                enabled = nameError == null,
+                enabled = !submitGuard.isLocked,
                 onClick = {
-                    attemptedSubmit = true
-                    val err = validateConfigProfileName(profileName, existingProfiles)
-                    if (err != null) return@FilledTonalButton
-                    val name = profileName.trim()
-                    runCatchingCancellable { repository.createConfigProfile(name = name) }
-                        .onSuccess {
-                            Toast.makeText(context, "已新建方案：$name", Toast.LENGTH_SHORT).show()
-                            onDismiss()
-                        }.onFailure {
-                            Toast.makeText(
-                                context,
-                                repository.persistenceError.value ?: it.message ?: "方案未保存，请重试",
-                                Toast.LENGTH_LONG
-                            ).show()
-                            repository.acknowledgePersistenceError()
-                        }
+                    submitGuard.runSubmit {
+                        attemptedSubmit = true
+                        val err = validateConfigProfileName(profileName, existingProfiles)
+                        if (err != null) return@runSubmit false
+                        val name = profileName.trim()
+                        runCatchingCancellable { repository.createConfigProfile(name = name) }
+                            .fold(
+                                onSuccess = {
+                                    Toast.makeText(context, "已新建方案：$name", Toast.LENGTH_SHORT).show()
+                                    onDismiss()
+                                    true
+                                },
+                                onFailure = {
+                                    Toast.makeText(
+                                        context,
+                                        repository.persistenceError.value ?: it.message ?: "方案未保存，请重试",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    repository.acknowledgePersistenceError()
+                                    false
+                                }
+                            )
+                    }
                 },
                 colors = ButtonDefaults.filledTonalButtonColors(
                     containerColor = colors.ctaPrimaryBg,
@@ -721,11 +776,16 @@ internal fun NewConfigProfileDialog(
                 )
             ) { Text("保存") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = colors.textSecondary) } }
+        dismissButton = {
+            TextButton(enabled = !submitGuard.isLocked, onClick = { if (!submitGuard.isLocked) onDismiss() }) {
+                Text("取消", color = colors.textSecondary)
+            }
+        }
     ) {
         com.example.globalminusone.ui.shared.GmoTextField(
             value = profileName,
             onValueChange = { profileName = it },
+            enabled = !submitGuard.isLocked,
             placeholder = { Text("例如：极简工作风、游戏模式...") },
             isError = (attemptedSubmit || profileName.isNotEmpty()) && nameError != null,
             supportingText = if (attemptedSubmit || profileName.isNotEmpty()) {
@@ -766,6 +826,7 @@ internal fun ProfileDetailActionDialog(
     val context = LocalContext.current
     val colors = GmoTheme.colors
     var showDeleteConfirm by remember(profile.id) { mutableStateOf(false) }
+    var deleteConfirmNonce by remember(profile.id) { mutableLongStateOf(0L) }
     var showRenameDialog by remember(profile.id) { mutableStateOf(false) }
     var deleteError by remember(profile.id) { mutableStateOf<String?>(null) }
 
@@ -777,7 +838,11 @@ internal fun ProfileDetailActionDialog(
         dismissButton = {
             ProfileDetailDismissActions(
                 canDelete = !isActive && profile.id != "default",
-                onRequestDelete = { deleteError = null; showDeleteConfirm = true },
+                onRequestDelete = {
+                    deleteError = null
+                    deleteConfirmNonce += 1L
+                    showDeleteConfirm = true
+                },
                 onRequestRename = { showRenameDialog = true },
                 onExportCode = { exportProfileCodeWithFeedback(context, repository, profile.id, onDismiss) }
             )
@@ -808,14 +873,14 @@ internal fun ProfileDetailActionDialog(
     }
 
     if (showDeleteConfirm) {
-        WorkspaceDialogFrame(
-            title = "删除配置方案？",
-            subtitle = "删除后无法撤销",
-            onDismiss = { showDeleteConfirm = false },
-            scrollableContent = true,
-            dismissButton = { TextButton(onClick = { showDeleteConfirm = false }) { Text("取消", color = colors.textSecondary) } },
-            confirmButton = {
-                TextButton(onClick = {
+        WorkspaceConfirmDialog(
+            spec = GmoConfirmSpec(
+                title = "删除配置方案？",
+                message = "确认永久删除配置方案「${profile.name}」吗？删除后无法撤销。",
+                confirmLabel = "确认删除",
+                destructive = true,
+                instanceKey = deleteConfirmNonce,
+                onConfirm = {
                     val deleted = repository.deleteConfigProfile(profile.id)
                     val feedback = resolveProfileDeleteFeedback(
                         deleted = deleted,
@@ -826,17 +891,15 @@ internal fun ProfileDetailActionDialog(
                         repository.acknowledgePersistenceError()
                     }
                     Toast.makeText(context, feedback.message, Toast.LENGTH_SHORT).show()
-                    showDeleteConfirm = false
                     if (feedback.dismissDetailDialog) {
                         onDismiss()
                     } else {
                         deleteError = feedback.message
                     }
-                }) { Text("确认删除", color = colors.destructive) }
-            }
-        ) {
-            Text("确认永久删除配置方案「${profile.name}」吗？")
-        }
+                }
+            ),
+            onDismiss = { showDeleteConfirm = false }
+        )
     }
 }
 
@@ -924,24 +987,36 @@ private fun RenameConfigProfileDialog(
     val context = LocalContext.current
     val colors = GmoTheme.colors
     var nameDraft by remember(profile.id, profile.name) { mutableStateOf(profile.name) }
+    val submitGuard = remember(profile.id) { FormSubmitReentryGuard() }
     val nameError = validateConfigProfileName(nameDraft, allProfiles, excludingProfileId = profile.id)
     val unchanged = nameDraft.trim() == profile.name.trim()
+    val hasDraft = !unchanged
     WorkspaceDialogFrame(
         title = "重命名配置方案",
         subtitle = "当前名称：${profile.name}",
-        onDismiss = onDismiss,
+        onDismiss = { if (!submitGuard.isLocked) onDismiss() },
+        dismissOnClickOutside = !hasDraft && !submitGuard.isLocked,
+        dismissOnBackPress = !submitGuard.isLocked,
         scrollableContent = true,
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消", color = colors.textSecondary) } },
+        dismissButton = {
+            TextButton(enabled = !submitGuard.isLocked, onClick = { if (!submitGuard.isLocked) onDismiss() }) {
+                Text("取消", color = colors.textSecondary)
+            }
+        },
         confirmButton = {
             FilledTonalButton(
-                enabled = nameError == null && !unchanged,
+                enabled = nameError == null && !unchanged && !submitGuard.isLocked,
                 onClick = {
-                    val trimmed = nameDraft.trim()
-                    if (repository.renameConfigProfile(profile.id, trimmed)) {
-                        Toast.makeText(context, "已重命名为：$trimmed", Toast.LENGTH_SHORT).show()
-                        onDismiss()
-                    } else {
-                        Toast.makeText(context, "重命名失败，请检查名称是否重复或存储状态", Toast.LENGTH_SHORT).show()
+                    submitGuard.runSubmit {
+                        val trimmed = nameDraft.trim()
+                        if (repository.renameConfigProfile(profile.id, trimmed)) {
+                            Toast.makeText(context, "已重命名为：$trimmed", Toast.LENGTH_SHORT).show()
+                            onDismiss()
+                            true
+                        } else {
+                            Toast.makeText(context, "重命名失败，请检查名称是否重复或存储状态", Toast.LENGTH_SHORT).show()
+                            false
+                        }
                     }
                 },
                 colors = ButtonDefaults.filledTonalButtonColors(
@@ -954,6 +1029,7 @@ private fun RenameConfigProfileDialog(
         com.example.globalminusone.ui.shared.GmoTextField(
             value = nameDraft,
             onValueChange = { nameDraft = it },
+            enabled = !submitGuard.isLocked,
             label = { Text("新方案名称") },
             isError = nameError != null,
             supportingText = nameError?.let { err -> { Text(err, color = colors.destructive) } },

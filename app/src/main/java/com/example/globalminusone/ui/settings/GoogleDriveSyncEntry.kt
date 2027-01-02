@@ -24,18 +24,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.backup.CloudAuthWriteOutcome
 import com.example.globalminusone.data.backup.CloudRemoteFileEntry
 import com.example.globalminusone.data.backup.GoogleDriveAuthStore
 import com.example.globalminusone.data.backup.GoogleDriveSyncClient
 import com.example.globalminusone.data.backup.GoogleDriveSyncConfig
 import com.example.globalminusone.data.backup.GoogleOAuthCallbackEvent
+import com.example.globalminusone.data.backup.GoogleOAuthTokenResponse
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.state.RestoreGuardSlice
 import com.example.globalminusone.ui.collectStateSlice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import com.example.globalminusone.ui.shared.GmoConfirmSpec
 import com.example.globalminusone.ui.shared.WorkspaceConfirmDialog
@@ -107,9 +108,17 @@ private class GoogleDriveUiController(
     }
 
     fun disconnect() = launchBusy {
+        GoogleDriveAuthStore.invalidateAuthEpoch()
         GoogleDriveSyncClient.revokeTokenBestEffort(config.refreshToken.ifBlank { config.accessToken })
-        withContext(Dispatchers.IO) { GoogleDriveAuthStore.clearTokens(context) }
-        reload(); showConfigDialog = false; message = "已清除本机 Google Drive OAuth 令牌"
+        val cleared = withContext(Dispatchers.IO) { GoogleDriveAuthStore.clearTokens(context) }
+        reload()
+        val outcome = resolveGoogleDriveDisconnectOutcome(cleared)
+        if (outcome.cleared) {
+            showConfigDialog = false
+        } else {
+            AppRuntimeLogStore.warn(RuntimeLogCategory.WEBDAV, "GDRIVE_CLEAR_TOKENS_FAIL", outcome.message)
+        }
+        message = outcome.message
     }
 
     suspend fun handleOAuthCallback(event: GoogleOAuthCallbackEvent) = runExclusiveBusy {
@@ -191,10 +200,10 @@ private fun GoogleDriveOverviewBlock(ctrl: GoogleDriveUiController, restoreGuard
 private fun GoogleDriveConfigDialog(ctrl: GoogleDriveUiController) {
     val initial = ctrl.config
     val builtInClientId = remember { GoogleDriveAuthStore.builtInClientId() }
-    var clientId by remember(initial.clientId) { mutableStateOf(initial.clientId) }
-    var clientSecret by remember(initial.clientSecret) { mutableStateOf(initial.clientSecret) }
-    var passphrase by remember(initial.encryptionPassphrase) { mutableStateOf(initial.encryptionPassphrase) }
-    var showCustomClient by remember(initial.clientId, builtInClientId) {
+    var clientId by remember { mutableStateOf(initial.clientId) }
+    var clientSecret by remember { mutableStateOf(initial.clientSecret) }
+    var passphrase by remember { mutableStateOf(initial.encryptionPassphrase) }
+    var showCustomClient by remember {
         mutableStateOf(builtInClientId.isBlank() || initial.clientId.isNotBlank())
     }
     var confirmDisconnect by remember { mutableStateOf(false) }
@@ -221,7 +230,7 @@ private fun GoogleDriveConfigDialog(ctrl: GoogleDriveUiController) {
             SyncActionButton(
                 "保存配置",
                 { submitSave(launchOAuth = false) },
-                enabled = !ctrl.busy && saveValidation.canSave,
+                enabled = !ctrl.busy,
                 style = SYNC_BTN_FILLED
             )
         }
@@ -242,7 +251,6 @@ private fun GoogleDriveConfigDialog(ctrl: GoogleDriveUiController) {
             GoogleDriveAuthActionsRow(
                 isAuthorized = initial.isAuthorized,
                 busy = ctrl.busy,
-                canAuthorize = authValidation.canSave,
                 onAuthorize = { submitSave(launchOAuth = true) },
                 onTest = ctrl::testConnection,
                 onDisconnect = { confirmDisconnect = true }
@@ -299,7 +307,6 @@ private fun GoogleDriveConfigHintText(hasBuiltIn: Boolean) {
 private fun GoogleDriveAuthActionsRow(
     isAuthorized: Boolean,
     busy: Boolean,
-    canAuthorize: Boolean,
     onAuthorize: () -> Unit,
     onTest: () -> Unit,
     onDisconnect: () -> Unit
@@ -308,7 +315,7 @@ private fun GoogleDriveAuthActionsRow(
         SyncActionButton(
             if (isAuthorized) "重新授权" else "一键浏览器授权",
             onAuthorize,
-            enabled = !busy && canAuthorize,
+            enabled = !busy,
             style = SYNC_BTN_FILLED
         )
         if (isAuthorized) {
@@ -350,6 +357,62 @@ private suspend fun launchGoogleOAuthInBrowser(context: Context, clientId: Strin
     }
 }
 
+internal data class GoogleDriveDisconnectOutcome(
+    val cleared: Boolean,
+    val message: String
+)
+
+internal fun resolveGoogleDriveDisconnectOutcome(cleared: Boolean): GoogleDriveDisconnectOutcome =
+    if (cleared) {
+        GoogleDriveDisconnectOutcome(true, "已清除本机 Google Drive OAuth 令牌")
+    } else {
+        GoogleDriveDisconnectOutcome(false, "清除本机 Google Drive 令牌失败，请检查存储或密钥库状态")
+    }
+
+internal suspend fun commitGoogleOAuthTokenExchange(
+    event: GoogleOAuthCallbackEvent.CodeReceived,
+    currentEpoch: () -> Long,
+    loadConfig: suspend () -> GoogleDriveSyncConfig,
+    exchangeCode: suspend (GoogleOAuthCallbackEvent.CodeReceived, String) -> Result<GoogleOAuthTokenResponse>,
+    saveTokens: suspend (accessToken: String, expiresAtMs: Long, refreshToken: String, expectedEpoch: Long) -> CloudAuthWriteOutcome,
+    nowMs: () -> Long = System::currentTimeMillis
+): Pair<Boolean, String> {
+    if (currentEpoch() != event.authEpoch) {
+        return false to "Google Drive 授权已被取消或已断开，已丢弃过期回调"
+    }
+    val currentCfg = loadConfig()
+    val resp = exchangeCode(event, currentCfg.effectiveClientSecret()).getOrElse { err ->
+        val msg = err.message ?: "Google OAuth 令牌交换失败"
+        AppRuntimeLogStore.error(RuntimeLogCategory.WEBDAV, "GDRIVE_OAUTH_TOKEN_FAIL", msg)
+        return false to msg
+    }
+    if (currentEpoch() != event.authEpoch) {
+        AppRuntimeLogStore.info(RuntimeLogCategory.WEBDAV, "GDRIVE_OAUTH_STALE_DROP", "检测到已断开或新授权会话，已丢弃过期 OAuth 令牌")
+        return false to "Google Drive 授权已被取消或已断开，未写入过期令牌"
+    }
+    val refresh = resp.refreshToken ?: currentCfg.refreshToken
+    if (refresh.isBlank()) {
+        val msg = "Google 未返回 Refresh Token，请点击「重新授权」并确认授权提示"
+        AppRuntimeLogStore.warn(RuntimeLogCategory.WEBDAV, "GDRIVE_OAUTH_NO_REFRESH", msg)
+        return false to msg
+    }
+    val expiresAt = nowMs() + resp.expiresInSeconds.coerceAtLeast(60L) * 1000L
+    return when (saveTokens(resp.accessToken, expiresAt, refresh, event.authEpoch)) {
+        CloudAuthWriteOutcome.SAVED -> {
+            AppRuntimeLogStore.info(RuntimeLogCategory.WEBDAV, "GDRIVE_OAUTH_OK", "Google Drive 授权成功并已加密保存令牌")
+            true to "Google Drive 授权成功，已安全保存加密令牌"
+        }
+        CloudAuthWriteOutcome.STALE_EPOCH -> {
+            AppRuntimeLogStore.info(RuntimeLogCategory.WEBDAV, "GDRIVE_OAUTH_STALE_DROP", "检测到已断开或新授权会话，已拒绝回写旧 OAuth 令牌")
+            false to "Google Drive 授权已被取消或已断开，未写入过期令牌"
+        }
+        CloudAuthWriteOutcome.FAILED -> {
+            AppRuntimeLogStore.error(RuntimeLogCategory.WEBDAV, "GDRIVE_OAUTH_SAVE_FAIL", "加密保存令牌失败")
+            false to "Google Drive 令牌加密保存失败，请检查系统密钥库状态"
+        }
+    }
+}
+
 private suspend fun handleGoogleOAuthCallback(
     context: Context,
     event: GoogleOAuthCallbackEvent
@@ -358,32 +421,29 @@ private suspend fun handleGoogleOAuthCallback(
         AppRuntimeLogStore.warn(RuntimeLogCategory.WEBDAV, "GDRIVE_OAUTH_CALLBACK_ERR", event.reason)
         false to event.reason
     }
-    is GoogleOAuthCallbackEvent.CodeReceived -> withContext(NonCancellable) {
-        val currentCfg = withContext(Dispatchers.IO) { GoogleDriveAuthStore.load(context) }
-        val resp = GoogleDriveSyncClient.exchangeAuthorizationCode(
-            code = event.code, codeVerifier = event.codeVerifier, clientId = event.clientId,
-            redirectUri = event.redirectUri, clientSecret = currentCfg.effectiveClientSecret()
-        ).getOrElse { err ->
-            val msg = err.message ?: "Google OAuth 令牌交换失败"
-            AppRuntimeLogStore.error(RuntimeLogCategory.WEBDAV, "GDRIVE_OAUTH_TOKEN_FAIL", msg)
-            return@withContext false to msg
+    is GoogleOAuthCallbackEvent.CodeReceived -> commitGoogleOAuthTokenExchange(
+        event = event,
+        currentEpoch = { GoogleDriveAuthStore.currentAuthEpoch() },
+        loadConfig = { withContext(Dispatchers.IO) { GoogleDriveAuthStore.load(context) } },
+        exchangeCode = { ev, secret ->
+            GoogleDriveSyncClient.exchangeAuthorizationCode(
+                code = ev.code,
+                codeVerifier = ev.codeVerifier,
+                clientId = ev.clientId,
+                redirectUri = ev.redirectUri,
+                clientSecret = secret
+            )
+        },
+        saveTokens = { accessToken, expiresAt, refresh, expectedEpoch ->
+            withContext(Dispatchers.IO) {
+                GoogleDriveAuthStore.saveTokensIfEpochMatches(
+                    context = context,
+                    accessToken = accessToken,
+                    expiresAtMs = expiresAt,
+                    refreshToken = refresh,
+                    expectedEpoch = expectedEpoch
+                )
+            }
         }
-        val refresh = resp.refreshToken ?: currentCfg.refreshToken
-        if (refresh.isBlank()) {
-            val msg = "Google 未返回 Refresh Token，请点击「重新授权」并确认授权提示"
-            AppRuntimeLogStore.warn(RuntimeLogCategory.WEBDAV, "GDRIVE_OAUTH_NO_REFRESH", msg)
-            return@withContext false to msg
-        }
-        val expiresAt = System.currentTimeMillis() + resp.expiresInSeconds.coerceAtLeast(60L) * 1000L
-        val saved = withContext(Dispatchers.IO) {
-            GoogleDriveAuthStore.saveTokens(context, resp.accessToken, expiresAt, refresh)
-        }
-        if (saved) {
-            AppRuntimeLogStore.info(RuntimeLogCategory.WEBDAV, "GDRIVE_OAUTH_OK", "Google Drive 授权成功并已加密保存令牌")
-            true to "Google Drive 授权成功，已安全保存加密令牌"
-        } else {
-            AppRuntimeLogStore.error(RuntimeLogCategory.WEBDAV, "GDRIVE_OAUTH_SAVE_FAIL", "加密保存令牌失败")
-            false to "Google Drive 令牌加密保存失败，请检查系统密钥库状态"
-        }
-    }
+    )
 }

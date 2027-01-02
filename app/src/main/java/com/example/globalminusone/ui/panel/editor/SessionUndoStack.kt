@@ -162,6 +162,44 @@ internal class SessionUndoStack<T>(
         return restored
     }
 
+    /** Pops the most recent snapshot only when [apply] succeeds; preserves stack intact on write failure. */
+    fun undoIfApplied(apply: (T) -> Boolean): Boolean {
+        val target = history.lastOrNull() ?: return false
+        if (!apply(target)) return false
+        resetGestureState()
+        history.removeLastOrNull()
+        revision++
+        return true
+    }
+
+    /** Pops undo and records [current] for redo only when [apply] succeeds; preserves both stacks on failure. */
+    fun undoIfApplied(current: T, apply: (T) -> Boolean): Boolean {
+        val target = history.lastOrNull() ?: return false
+        if (!apply(target)) return false
+        resetGestureState()
+        history.removeLastOrNull()
+        if (redoHistory.lastOrNull() != current) {
+            if (redoHistory.size >= maxSteps) redoHistory.removeFirst()
+            redoHistory.addLast(current)
+        }
+        revision++
+        return true
+    }
+
+    /** Pops redo and records [current] for undo only when [apply] succeeds; preserves both stacks on failure. */
+    fun redoIfApplied(current: T, apply: (T) -> Boolean): Boolean {
+        val target = redoHistory.lastOrNull() ?: return false
+        if (!apply(target)) return false
+        resetGestureState()
+        redoHistory.removeLastOrNull()
+        if (history.lastOrNull() != current) {
+            if (history.size >= maxSteps) history.removeFirst()
+            history.addLast(current)
+        }
+        revision++
+        return true
+    }
+
     fun peekOrNull(): T? {
         revision
         return history.lastOrNull()

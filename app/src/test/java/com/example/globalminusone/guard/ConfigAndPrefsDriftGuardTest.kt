@@ -28,6 +28,7 @@ import com.example.globalminusone.data.policy.TriggerSpotConfig
 import com.example.globalminusone.data.policy.TriggerSpotType
 import com.example.globalminusone.data.storage.AppPrefs
 import com.example.globalminusone.data.storage.AppPrefsPolicy
+import com.example.globalminusone.data.storage.ConfigurationCodec
 import com.example.globalminusone.system.agent.SelfAgentMutationExecutors
 import com.example.globalminusone.system.agent.SelfAgentTriggerSpotExecutors
 import com.example.globalminusone.system.agent.buildInspectorTriggerSpotsArray
@@ -362,6 +363,61 @@ class ConfigAndPrefsDriftGuardTest {
         assertFalse(SettingsSearchIndex.search("ai历史").isEmpty())
     }
 
+    @Test
+    fun `legacy state_json_v5 missing newly added triggerSpot fields deserializes cleanly with defaults`() {
+        val legacyStateJson = """
+            {
+              "triggerConfig": {
+                "serviceEnabled": true,
+                "triggerWay": "SECOND_SLIDE",
+                "triggerPosition": "LEFT",
+                "touchWidthPercent": 4,
+                "touchHeightPercent": 24,
+                "touchOffsetPercent": 60
+              },
+              "triggerSpots": [
+                {
+                  "id": "legacy-edge-1",
+                  "name": "旧版入口",
+                  "enabled": true,
+                  "spotType": "EDGE_BAR",
+                  "edge": "RIGHT",
+                  "triggerWay": "SECOND_SLIDE"
+                },
+                {
+                  "id": "legacy-ball-1",
+                  "name": "旧版悬浮球",
+                  "enabled": true,
+                  "spotType": "FLOATING_BALL",
+                  "triggerWay": "SUSPENSION_BALL",
+                  "ballRadiusDp": 26
+                }
+              ],
+              "pages": [
+                {
+                  "id": "p-legacy-1",
+                  "name": "首页",
+                  "layoutType": "GRID",
+                  "components": []
+                }
+              ],
+              "currentPageIndex": 0
+            }
+        """.trimIndent()
+        val decoded = ConfigurationCodec.decodeValidatedState(legacyStateJson)
+        assertEquals(2, decoded.triggerSpots.size)
+        val edge = decoded.triggerSpots.first { it.id == "legacy-edge-1" }
+        assertNull(edge.secondSlideTimeoutMs)
+        assertNull(edge.ballInteractionMode)
+        assertNull(edge.ballPositionLocked)
+        assertNull(edge.vibrate)
+        assertNull(edge.minimumSwipeDistanceDp)
+        val ball = decoded.triggerSpots.first { it.id == "legacy-ball-1" }
+        assertEquals(26, ball.ballRadiusDp)
+        assertNull(ball.ballInteractionMode)
+        assertNull(ball.ballPositionLocked)
+    }
+
     private companion object {
         val TEST_EXCLUDED_MODEL_FIELDS: Map<String, Map<String, String>> = mapOf(
             "ThemeConfig" to mapOf(
@@ -410,6 +466,7 @@ class ConfigAndPrefsDriftGuardTest {
                 "vibrate" to "单呼出口触感开关在呼出口编辑器中调节（null 跟随全局）",
                 "useSystemVibrate" to "单呼出口系统触感开关在呼出口编辑器中调节（null 跟随全局）",
                 "minimumSwipeDistanceDp" to "单呼出口最小滑动距离在呼出口编辑器中调节（null 跟随全局）",
+                "secondSlideTimeoutMs" to "单呼出口二次滑出时间窗在呼出口编辑器中调节（null 跟随全局）",
                 "singleTapAction" to "单呼出口手势映射在呼出口编辑器中调节",
                 "doubleTapAction" to "单呼出口手势映射在呼出口编辑器中调节",
                 "longPressAction" to "单呼出口手势映射在呼出口编辑器中调节",
@@ -423,6 +480,8 @@ class ConfigAndPrefsDriftGuardTest {
                 "ballPosYPercent" to "单悬浮球呼出口坐标由实屏拖拽定位层调节",
                 "ballAutoSnap" to "单悬浮球呼出口贴边吸附在呼出口编辑器中调节",
                 "ballBreatheMode" to "单悬浮球呼出口呼吸动效在呼出口编辑器中调节",
+                "ballInteractionMode" to "单悬浮球呼出口交互模式在呼出口编辑器中调节（null 跟随全局）",
+                "ballPositionLocked" to "单悬浮球呼出口位置锁定在呼出口编辑器中调节（null 跟随全局）",
                 "initialPageId" to "独立面板默认起始页由独立面板管理页配置",
                 "geometryOverride" to "单呼出口竖屏独立面板尺寸由面板边框拖拽层管理",
                 "landscapeGeometryOverride" to "单呼出口横屏独立面板尺寸由横屏面板边框拖拽层管理"

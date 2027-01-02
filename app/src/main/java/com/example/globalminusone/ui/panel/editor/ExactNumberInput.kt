@@ -42,7 +42,7 @@ internal fun sanitizeExactIntegerInput(raw: String, allowNegative: Boolean): Str
 @Composable
 internal fun ExactNumberInput(label: String, value: Int, minimum: Int, maximum: Int,
     onCommit: (Int) -> Unit, onDismiss: () -> Unit) {
-    var input by remember(label, value, minimum, maximum) { mutableStateOf(value.toString()) }
+    var input by remember(label, minimum, maximum) { mutableStateOf(value.toString()) }
     val parsed = parseExactInteger(input, minimum, maximum)
     val focus = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current

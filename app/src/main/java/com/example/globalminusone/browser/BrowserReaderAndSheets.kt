@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -127,7 +128,10 @@ internal fun BrowserAddressAndEngineBar(
         }
         if (editingAddress) {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+                Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -143,6 +147,7 @@ internal fun BrowserAddressAndEngineBar(
                             text = engine.label,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                             style = MaterialTheme.typography.labelSmall,
+                            maxLines = 1,
                             color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -250,15 +255,16 @@ private fun BrowserCompactSwitch(
 @Composable
 internal fun BrowserTabsSheet(
     session: IndependentBrowserSession,
+    confirmCloseAll: Boolean = false,
+    onConfirmCloseAllChange: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    var confirmCloseAll by remember { mutableStateOf(false) }
     val scheme = MaterialTheme.colorScheme
     if (confirmCloseAll) {
-        CompactBrowserPanel("关闭全部标签页？", { confirmCloseAll = false }, footer = {
-            BrowserTextAction(onClick = { confirmCloseAll = false }, contentColor = scheme.onSurfaceVariant) { Text("取消") }
+        CompactBrowserPanel("关闭全部标签页？", { onConfirmCloseAllChange(false) }, footer = {
+            BrowserTextAction(onClick = { onConfirmCloseAllChange(false) }, contentColor = scheme.onSurfaceVariant) { Text("取消") }
             BrowserTonalAction(onClick = {
-                confirmCloseAll = false
+                onConfirmCloseAllChange(false)
                 session.closeAllTabs()
                 onDismiss()
             }, destructive = true) {
@@ -271,7 +277,7 @@ internal fun BrowserTabsSheet(
     }
     CompactBrowserPanel("标签页 ${session.tabs.size}/8", onDismiss, footer = {
         if (session.tabs.size > 1) {
-            BrowserTextAction(onClick = { confirmCloseAll = true }, contentColor = scheme.error) {
+            BrowserTextAction(onClick = { onConfirmCloseAllChange(true) }, contentColor = scheme.error) {
                 Text("关闭全部")
             }
         }
@@ -332,19 +338,20 @@ internal fun BrowserTabsSheet(
 internal fun BrowserLibrarySheet(
     pane: String,
     entries: List<BrowserLink>,
+    pendingRemoveBookmark: BrowserLink? = null,
+    onPendingRemoveBookmarkChange: (BrowserLink?) -> Unit = {},
     onDismiss: () -> Unit,
     onRequestHistoryClear: () -> Unit,
     onOpenUrl: (String) -> Unit,
     onRemoveBookmark: (String) -> Unit
 ) {
     val scheme = MaterialTheme.colorScheme
-    var pendingRemoveBookmark by remember { mutableStateOf<BrowserLink?>(null) }
     pendingRemoveBookmark?.let { target ->
-        CompactBrowserPanel("移除书签？", { pendingRemoveBookmark = null }, footer = {
-            BrowserTextAction(onClick = { pendingRemoveBookmark = null }, contentColor = scheme.onSurfaceVariant) { Text("取消") }
+        CompactBrowserPanel("移除书签？", { onPendingRemoveBookmarkChange(null) }, footer = {
+            BrowserTextAction(onClick = { onPendingRemoveBookmarkChange(null) }, contentColor = scheme.onSurfaceVariant) { Text("取消") }
             BrowserTonalAction(onClick = {
                 val url = target.url
-                pendingRemoveBookmark = null
+                onPendingRemoveBookmarkChange(null)
                 onRemoveBookmark(url)
             }, destructive = true) {
                 Text("确认移除")
@@ -386,7 +393,7 @@ internal fun BrowserLibrarySheet(
                         Text(entry.url, maxLines = 1, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, overflow = TextOverflow.Ellipsis)
                     }
                     if (pane == "书签") {
-                        BrowserTextAction(onClick = { pendingRemoveBookmark = entry }, contentColor = scheme.error) {
+                        BrowserTextAction(onClick = { onPendingRemoveBookmarkChange(entry) }, contentColor = scheme.error) {
                             Text("移除")
                         }
                     }
@@ -458,45 +465,54 @@ internal fun ReaderModeOverlay(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text(
-                    "阅读提纯",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = paperTheme.text,
-                    modifier = Modifier.padding(end = 4.dp)
-                )
-                ReaderPaperTheme.entries.forEach { option ->
-                    val selected = option == paperTheme
-                    Surface(
-                        onClick = { onSelectTheme(option) },
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (selected) paperTheme.text.copy(alpha = 0.18f) else paperTheme.text.copy(alpha = 0.05f)
-                    ) {
-                        Text(
-                            option.label,
-                            fontSize = 11.sp,
-                            color = paperTheme.text,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        "阅读提纯",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = paperTheme.text,
+                        maxLines = 1,
+                        modifier = Modifier.padding(end = 4.dp)
+                    )
+                    ReaderPaperTheme.entries.forEach { option ->
+                        val selected = option == paperTheme
+                        Surface(
+                            onClick = { onSelectTheme(option) },
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (selected) paperTheme.text.copy(alpha = 0.18f) else paperTheme.text.copy(alpha = 0.05f)
+                        ) {
+                            Text(
+                                option.label,
+                                fontSize = 11.sp,
+                                color = paperTheme.text,
+                                maxLines = 1,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
                     }
+                    BrowserTextAction(
+                        onClick = onDecreaseFont,
+                        contentColor = paperTheme.text,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) { Text("A−", fontSize = 12.sp, maxLines = 1) }
+                    BrowserTextAction(
+                        onClick = onIncreaseFont,
+                        contentColor = paperTheme.text,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) { Text("A＋", fontSize = 12.sp, maxLines = 1) }
                 }
-                Spacer(Modifier.weight(1f))
-                BrowserTextAction(
-                    onClick = onDecreaseFont,
-                    contentColor = paperTheme.text,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                ) { Text("A−", fontSize = 12.sp) }
-                BrowserTextAction(
-                    onClick = onIncreaseFont,
-                    contentColor = paperTheme.text,
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                ) { Text("A＋", fontSize = 12.sp) }
                 BrowserTextAction(
                     onClick = onExit,
                     contentColor = paperTheme.text,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                ) { Text("退出", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                ) { Text("退出", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1) }
             }
         }
         HorizontalDivider(color = paperTheme.muted.copy(alpha = 0.2f))
@@ -515,8 +531,8 @@ internal fun ReaderModeOverlay(
                     Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("当前标签已关闭 JS 脚本，无法读取网页正文", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = paperTheme.text)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            BrowserTonalAction(onClick = onEnableJsAndExtract, emphasized = true) { Text("开启 JS 并提取") }
-                            BrowserTonalAction(onClick = onExit) { Text("返回原网页") }
+                            ReaderPaperActionPill("开启 JS 并提取", paperTheme, emphasized = true, onClick = onEnableJsAndExtract)
+                            ReaderPaperActionPill("返回原网页", paperTheme, emphasized = false, onClick = onExit)
                         }
                     }
                 }
@@ -527,8 +543,8 @@ internal fun ReaderModeOverlay(
                         Text("当前页面未检测到可提纯的长文段落", fontSize = 14.sp, fontWeight = FontWeight.Medium, color = paperTheme.text)
                         Text("适用于新闻、博客、百科、技术文档等正文页面。", fontSize = 12.sp, color = paperTheme.muted)
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            BrowserTonalAction(onClick = onRefreshExtract) { Text("重新提取") }
-                            BrowserTonalAction(onClick = onExit, emphasized = true) { Text("返回原网页") }
+                            ReaderPaperActionPill("重新提取", paperTheme, emphasized = false, onClick = onRefreshExtract)
+                            ReaderPaperActionPill("返回原网页", paperTheme, emphasized = true, onClick = onExit)
                         }
                     }
                 }
@@ -586,6 +602,28 @@ internal fun ReaderModeOverlay(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ReaderPaperActionPill(
+    label: String,
+    paperTheme: ReaderPaperTheme,
+    emphasized: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+        color = paperTheme.text.copy(alpha = if (emphasized) 0.16f else 0.08f)
+    ) {
+        Text(
+            text = label,
+            fontSize = 12.5.sp,
+            fontWeight = if (emphasized) FontWeight.SemiBold else FontWeight.Medium,
+            color = paperTheme.text,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+        )
     }
 }
 

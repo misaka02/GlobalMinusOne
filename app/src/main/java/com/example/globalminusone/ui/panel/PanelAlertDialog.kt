@@ -32,11 +32,11 @@ import com.example.globalminusone.ui.motion.AnimatedOverlayTarget
 import com.example.globalminusone.ui.motion.overlayDialogMotion
 import com.example.globalminusone.ui.motion.overlayScrim
 import com.example.globalminusone.ui.motion.overlaySheetMotion
-import com.example.globalminusone.ui.shared.ConfirmActionSingleFireGuard
 import com.example.globalminusone.ui.shared.GmoConfirmSpec
 import com.example.globalminusone.ui.shared.WorkspaceConfirmDialog
 import com.example.globalminusone.ui.shared.WorkspaceFallbackDialogHost
 import com.example.globalminusone.ui.shared.isDialogDismissAllowed
+import com.example.globalminusone.ui.shared.rememberConfirmSingleFireGuard
 import com.example.globalminusone.ui.shared.resolvePanelDialogMaxHeightDp
 import com.example.globalminusone.ui.shared.shouldBottomAlignDialog
 import com.example.globalminusone.ui.shared.shouldUseScrollableDialogChrome
@@ -194,9 +194,7 @@ internal fun PanelConfirmDialog(
         return
     }
     val colors = GmoTheme.colors
-    val confirmGuard = remember(spec.title, spec.message, spec.confirmLabel, spec.destructive) {
-        ConfirmActionSingleFireGuard()
-    }
+    val confirmGuard = rememberConfirmSingleFireGuard(spec)
     val actionEnabled = !busy && !confirmGuard.hasFired
     val dismissOnOutside = isDialogDismissAllowed(busy = busy, dismissOnClickOutside = !spec.destructive) &&
         !confirmGuard.hasFired

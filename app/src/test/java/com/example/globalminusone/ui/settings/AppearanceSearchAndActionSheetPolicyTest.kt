@@ -60,7 +60,7 @@ class AppearanceSearchAndActionSheetPolicyTest {
             isEditMode = false,
             onEnterEdit = {},
             onTransfer = {},
-            onMoveLinearOrder = {},
+            onMoveLinearOrder = { true },
             onRename = { renamed++ },
             dismissOnInlineSubView = true
         )

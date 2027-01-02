@@ -324,9 +324,20 @@ internal fun FileBrowserPane(
     var checkingRoots by remember { mutableStateOf(true) }
     val previewRequests = remember { AtomicLong() }
     val location = stack.lastOrNull()
-    val currentWritable by produceState(false, location?.key, refresh, panelExpanded, rootSessionStatus) {
-        value = panelExpanded && withContext(Dispatchers.IO) { location?.let { fileManager.canWrite(it) } == true }
+    val currentWriteAccess by produceState(DirectoryWriteAccess.CHECKING, location?.key, refresh, panelExpanded, rootSessionStatus) {
+        if (location == null) {
+            value = DirectoryWriteAccess.READ_ONLY
+        } else if (!panelExpanded) {
+            value = DirectoryWriteAccess.CHECKING
+        } else {
+            value = DirectoryWriteAccess.CHECKING
+            val ok = runCatchingCancellable {
+                withContext(Dispatchers.IO) { fileManager.canWrite(location) }
+            }.getOrDefault(false)
+            value = if (ok) DirectoryWriteAccess.WRITABLE else DirectoryWriteAccess.READ_ONLY
+        }
     }
+    val currentWritable = currentWriteAccess == DirectoryWriteAccess.WRITABLE
     val listStates = remember { mutableMapOf<String, LazyListState>() }
     val fileListState = remember(location?.key) { listStates.getOrPut(location?.key ?: "roots") { LazyListState() } }
 
@@ -524,7 +535,7 @@ internal fun FileBrowserPane(
     }
     LaunchedEffect(location?.key, refresh, panelExpanded, paneVisible) {
         val loc = location.takeIf { panelExpanded && paneVisible }
-        directoryState.load(loc, io::cachedDirectory, io::isDirectoryCacheFresh, io::list, io::invalidateDirectory) {
+        directoryState.load(loc, io::cachedDirectoryAsync, io::isDirectoryCacheFresh, io::list, io::invalidateDirectory) {
             val q = if (searchOpen) search else ""
             val filtered = filterBrowserEntries(it, q, searchRegex, config.showHidden, quickFilter, categoryFilter)
             sortBrowserEntries(filtered, config.sortOrder, config.sortDescending)
@@ -599,6 +610,7 @@ internal fun FileBrowserPane(
             .onSuccess { pendingDeletion = it }
             .onFailure { message = it.message ?: "无法删除所选项目" }
     }
+    var moveCheckBusy by remember { mutableStateOf(false) }
     fun performEntryAction(entry: BrowserEntry, action: String) {
         if (entry.blockedReason != null) { message = entry.blockedReason; return }
         when (action) {
@@ -618,10 +630,18 @@ internal fun FileBrowserPane(
                 val parent = entry.parentLocation ?: location
                 if (parent == null) message = "请先选择源目录"
                 else if (action == "copy") onTransferToOther(TransferClipboard(listOf(entry), parent, false))
-                else scope.launch {
-                    if (withContext(Dispatchers.IO) { fileManager.canWrite(parent) }) {
-                        onTransferToOther(TransferClipboard(listOf(entry), parent, true))
-                    } else message = "此位置只读，不能移动；可复制"
+                else {
+                    if (transferBusy || moveCheckBusy) return
+                    moveCheckBusy = true
+                    scope.launch {
+                        try {
+                            if (withContext(Dispatchers.IO) { fileManager.canWrite(parent) }) {
+                                onTransferToOther(TransferClipboard(listOf(entry), parent, true))
+                            } else message = "此位置只读，不能移动；可复制"
+                        } finally {
+                            moveCheckBusy = false
+                        }
+                    }
                 }
             }
             else -> {
@@ -797,7 +817,7 @@ internal fun FileBrowserPane(
                         quickFilterOpen = quickFilterOpen,
                         categoryFilter = categoryFilter,
                         hasActiveSearchResults = activeResults != null,
-                        currentWritable = currentWritable,
+                        currentWriteAccess = currentWriteAccess,
                         selectedFileKeys = selectedFileKeys,
                         selectedRecords = selectedRecords,
                         palette = palette,
@@ -1111,7 +1131,7 @@ private fun FileBrowserTopHeader(
     quickFilterOpen: Boolean,
     categoryFilter: FileCategory,
     hasActiveSearchResults: Boolean,
-    currentWritable: Boolean,
+    currentWriteAccess: DirectoryWriteAccess,
     selectedFileKeys: Set<String>,
     selectedRecords: Map<String, BrowserEntry>,
     palette: PanelPalette,
@@ -1136,7 +1156,7 @@ private fun FileBrowserTopHeader(
             stack = if (navigation == "目录") stack else emptyList(),
             title = navigation,
             status = formatBrowserHeaderStatus(
-                navigation, location, shownEntries, search, quickFilter, categoryFilter, hasActiveSearchResults, currentWritable
+                navigation, location, shownEntries, search, quickFilter, categoryFilter, hasActiveSearchResults, currentWriteAccess
             ),
             onBack = onGoBack,
             onSegment = onSegment,
@@ -1155,11 +1175,15 @@ private fun formatBrowserHeaderStatus(
     quickFilter: String,
     categoryFilter: FileCategory,
     hasActiveSearchResults: Boolean,
-    currentWritable: Boolean
+    currentWriteAccess: DirectoryWriteAccess
 ): String {
     if (navigation != "目录" || location == null) return ""
     val count = browserEntryCountLabel(shownEntries, search, quickFilter, categoryFilter, hasActiveSearchResults)
-    val rw = if (currentWritable) "可读写" else "只读"
+    val rw = when (currentWriteAccess) {
+        DirectoryWriteAccess.CHECKING -> "检测权限中"
+        DirectoryWriteAccess.WRITABLE -> "可读写"
+        DirectoryWriteAccess.READ_ONLY -> "只读"
+    }
     val root = if (location.rootAccess) " · Root" else ""
     val filter = if (quickFilter.isNotBlank()) " · 过滤:$quickFilter" else ""
     return "$count · $rw$root$filter"

@@ -148,7 +148,7 @@ internal object SharedAiLlmClient {
         } catch (e: SerializationException) { Result.failure(e) }
     }
 
-    private suspend fun executeWithCompatRetry(
+    internal suspend fun executeWithCompatRetry(
         request: AiChatRequest,
         attempt: suspend (AiRequestCompatFlags) -> Result<AiChatResponse>
     ): Result<AiChatResponse> {
@@ -157,19 +157,24 @@ internal object SharedAiLlmClient {
             if (hasExplicitTemp) it.copy(sendTemperature = true) else it
         }
         val droppedKinds = ArrayList<AiRejectedParamKind>(3)
-        repeat(4) {
+        var lastResult: Result<AiChatResponse>? = null
+        repeat(MAX_COMPAT_ATTEMPTS) { attemptIndex ->
             val res = attempt(flags)
             if (res.isSuccess) {
                 droppedKinds.forEach { AiClientCompatPolicy.markParamUnsupported(request.baseUrl, request.model, it) }
                 return res
             }
+            lastResult = res
+            if (attemptIndex == MAX_COMPAT_ATTEMPTS - 1) return res
             val rejected = AiClientCompatPolicy.detectRejectedParamKind(res.exceptionOrNull()) ?: return res
             val nextFlags = applyRejectedParamFallback(flags, rejected, hasExplicitTemp) ?: return res
             droppedKinds += rejected
             flags = nextFlags
         }
-        return attempt(flags)
+        return lastResult ?: Result.failure(IllegalStateException("模型请求未执行"))
     }
+
+    private const val MAX_COMPAT_ATTEMPTS = 4
 
     internal fun parseModelsResponse(rawBody: String): List<String> = parseModelsWithMetadata(rawBody).models
 

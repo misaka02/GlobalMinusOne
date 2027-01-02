@@ -470,8 +470,12 @@ class StepUi6b1TriggerAndSettingsOverhaulTest {
         val syncedBallState = applySuspensionBallConfigUpdate(stateWithPrimaryBall) {
             it.copy(vibrate = false, useSystemVibrate = true)
         }
-        assertEquals(false, syncedBallState.triggerSpots.single().vibrate)
-        assertEquals(true, syncedBallState.triggerSpots.single().useSystemVibrate)
+        val syncedPrimaryBall = syncedBallState.triggerSpots.single()
+        assertNull(syncedPrimaryBall.vibrate)
+        assertNull(syncedPrimaryBall.useSystemVibrate)
+        val projectedPrimaryBall = spotToSuspensionBallConfig(syncedPrimaryBall, syncedBallState.suspensionBallConfig)
+        assertFalse(projectedPrimaryBall.vibrate)
+        assertTrue(projectedPrimaryBall.useSystemVibrate)
 
         // P1: Deleting sole enabled spot A when B is disabled must be blocked to prevent 0-enabled dead state.
         val spotA = TriggerSpotConfig(id = "spot-a", name = "左入口", enabled = true)
@@ -846,7 +850,8 @@ class StepUi6b1TriggerAndSettingsOverhaulTest {
         val e1 = afterSysToggle.triggerSpots.first { it.id == explicitSecondary.id }
         val i1 = afterSysToggle.triggerSpots.first { it.id == inheritingSecondary.id }
         assertEquals(true, p1.vibrate)
-        assertEquals(true, p1.useSystemVibrate)
+        assertNull("Primary ball resets changed global useSystemVibrate to null for dynamic inheritance", p1.useSystemVibrate)
+        assertTrue(spotToSuspensionBallConfig(p1, afterSysToggle.suspensionBallConfig).useSystemVibrate)
         assertEquals(false, e1.vibrate)
         assertEquals(true, e1.useSystemVibrate)
         assertNull(i1.vibrate)
@@ -865,7 +870,8 @@ class StepUi6b1TriggerAndSettingsOverhaulTest {
         val p2 = afterVibrateToggle.triggerSpots.first { it.id == PRIMARY_BALL_SPOT_ID }
         val e2 = afterVibrateToggle.triggerSpots.first { it.id == explicitSecondary.id }
         val i2 = afterVibrateToggle.triggerSpots.first { it.id == inheritingSecondary.id }
-        assertEquals(false, p2.vibrate)
+        assertNull("Primary ball resets changed global vibrate to null for dynamic inheritance", p2.vibrate)
+        assertFalse(spotToSuspensionBallConfig(p2, afterVibrateToggle.suspensionBallConfig).vibrate)
         assertEquals(false, p2.useSystemVibrate)
         assertEquals(false, e2.vibrate)
         assertEquals(true, e2.useSystemVibrate)

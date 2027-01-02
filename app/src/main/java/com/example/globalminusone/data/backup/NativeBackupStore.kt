@@ -461,8 +461,11 @@ class NativeBackupStore(context: Context, private val repository: MinusOneReposi
         }
         val mergeSelection = when (effectiveSelection.crossFormFactorMode) {
             BackupCrossFormFactorMode.SMART_ADAPT ->
-                if (effectiveSelection.importThemeAndPanel) effectiveSelection.copy(applySourcePanelGeometry = true)
-                else effectiveSelection
+                if (hostMetrics != null && effectiveSelection.importThemeAndPanel) {
+                    effectiveSelection.copy(applySourcePanelGeometry = true)
+                } else {
+                    effectiveSelection
+                }
             BackupCrossFormFactorMode.CONTENT_ONLY_KEEP_HOST_LAYOUT ->
                 effectiveSelection.copy(applySourcePanelGeometry = false, importTriggersAndBall = false)
             BackupCrossFormFactorMode.EXACT_CLONE -> effectiveSelection

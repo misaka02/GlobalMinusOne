@@ -98,6 +98,7 @@ internal fun WorkspaceAppearanceTab(
     onConsumePendingGroup: (Long) -> Unit = {}
 ) {
     val colors = GmoTheme.colors
+    val writeFeedback = rememberSettingsWriteFeedback(repository)
     val latestConsume by rememberUpdatedState(onConsumePendingGroup)
     val slice by repository.collectStateSlice {
         AppearanceTabSlice(
@@ -167,24 +168,25 @@ internal fun WorkspaceAppearanceTab(
         }
         when (section) {
             AppearanceStudioSection.STYLE -> {
-                item(key = "style_theme_preset") { AppearanceThemePresetSection(theme, repository) }
-                item(key = "style_backdrop") { AppearanceBackdropSection(theme, repository) }
-                item(key = "style_dock") { AppearanceDockSection(theme, repository) }
-                item(key = "style_card_typography") { AppearanceCardTypographySection(theme, repository) }
+                item(key = "style_theme_preset") { AppearanceThemePresetSection(theme, repository, writeFeedback) }
+                item(key = "style_backdrop") { AppearanceBackdropSection(theme, repository, writeFeedback) }
+                item(key = "style_dock") { AppearanceDockSection(theme, repository, writeFeedback) }
+                item(key = "style_card_typography") { AppearanceCardTypographySection(theme, repository, writeFeedback) }
             }
-            AppearanceStudioSection.CANVAS -> item(key = "canvas_geometry") { AppearanceCanvasSection(theme, repository) }
+            AppearanceStudioSection.CANVAS -> item(key = "canvas_geometry") { AppearanceCanvasSection(theme, repository, writeFeedback) }
             AppearanceStudioSection.MOTION -> {
                 item(key = "motion_app_theme") {
                     AppearanceAppThemeSection(
                         followSystem = slice.settingsTheme.followSystemTheme,
                         darkMode = slice.settingsTheme.darkMode,
                         dynamicColor = slice.settingsTheme.useDynamicColor,
-                        repository = repository
+                        repository = repository,
+                        writeFeedback = writeFeedback
                     )
                 }
                 item(key = "motion_animation") {
                     WorkspaceSectionCard(title = "页面与弹窗动效") {
-                        AnimationSettingsSection(themeConfig = theme, repository = repository)
+                        AnimationSettingsSection(themeConfig = theme, repository = repository, writeFeedback = writeFeedback)
                     }
                 }
             }
@@ -194,7 +196,11 @@ internal fun WorkspaceAppearanceTab(
 
 @NonRestartableComposable
 @Composable
-private fun AppearanceThemePresetSection(theme: ThemeConfig, repository: MinusOneRepository) {
+private fun AppearanceThemePresetSection(
+    theme: ThemeConfig,
+    repository: MinusOneRepository,
+    writeFeedback: SettingsWriteFeedback
+) {
     val themeIdx = when {
         theme.followSystemDark -> 0
         theme.isDarkMode -> 2
@@ -206,17 +212,12 @@ private fun AppearanceThemePresetSection(theme: ThemeConfig, repository: MinusOn
             options = listOf("跟随系统", "亮色卡片", "暗色卡片"),
             selectedIndex = themeIdx,
             onSelect = { idx ->
-                when (idx) {
+                val ok = when (idx) {
                     0 -> repository.updateThemeConfig { it.copy(followSystemDark = true) }
-                    1 -> {
-                        repository.updateThemeConfig { it.copy(followSystemDark = false) }
-                        repository.applyLightDarkPreset(false, theme.cardBgAlphaPercent, theme.panelBgAlphaPercent)
-                    }
-                    else -> {
-                        repository.updateThemeConfig { it.copy(followSystemDark = false) }
-                        repository.applyLightDarkPreset(true, theme.cardBgAlphaPercent, theme.panelBgAlphaPercent)
-                    }
+                    1 -> repository.applyLightDarkPreset(false, theme.cardBgAlphaPercent, theme.panelBgAlphaPercent)
+                    else -> repository.applyLightDarkPreset(true, theme.cardBgAlphaPercent, theme.panelBgAlphaPercent)
                 }
+                writeFeedback.reportIfFailed(ok)
             },
             optionHints = listOf(
                 "跟随系统深浅色切换，自动切换面板亮/暗配色",
@@ -224,22 +225,28 @@ private fun AppearanceThemePresetSection(theme: ThemeConfig, repository: MinusOn
                 "固定暖哑光暗色卡片与柔白文字，夜间不刺眼"
             )
         )
-        AppearancePresetStrip(themeConfig = theme, repository = repository)
+        AppearancePresetStrip(themeConfig = theme, repository = repository, writeFeedback = writeFeedback)
     }
 }
 
 @NonRestartableComposable
 @Composable
-private fun AppearanceBackdropSection(theme: ThemeConfig, repository: MinusOneRepository) {
+private fun AppearanceBackdropSection(
+    theme: ThemeConfig,
+    repository: MinusOneRepository,
+    writeFeedback: SettingsWriteFeedback
+) {
     val isDarkMask = com.example.globalminusone.core.color.isDarkSurfaceRgb(theme.maskColorHex)
     WorkspaceSectionCard(title = "底框与遮罩") {
-        AppearanceDrawerBgControls(theme, repository)
+        AppearanceDrawerBgControls(theme, repository, writeFeedback)
         WorkspaceOptionStrip(
             title = "遮罩风格",
             options = listOf("暗色遮罩", "亮色雾化"),
             selectedIndex = if (isDarkMask) 0 else 1,
             onSelect = { idx ->
-                repository.updateThemeConfig { it.copy(maskColorHex = if (idx == 0) 0xFF000000L else 0xFFF2F3F6L) }
+                writeFeedback.reportIfFailed(
+                    repository.updateThemeConfig { it.copy(maskColorHex = if (idx == 0) 0xFF000000L else 0xFFF2F3F6L) }
+                )
             },
             optionHints = listOf(
                 "压暗背景内容，突出半透明卡片与文字可读性",
@@ -247,17 +254,27 @@ private fun AppearanceBackdropSection(theme: ThemeConfig, repository: MinusOneRe
             )
         )
         WorkspaceSliderRow("遮罩不透明度", theme.maskAlphaPercent.toFloat(), 0f..95f, "${theme.maskAlphaPercent}%", { a ->
-            repository.updateThemeConfig { it.copy(maskAlphaPercent = a.toInt()) }
+            writeFeedback.reportIfFailed(
+                repository.updateThemeConfig { it.copy(maskAlphaPercent = a.toInt()) },
+                throttled = true
+            )
         })
         WorkspaceSliderRow("背景模糊 (Android 12+)", theme.backgroundBlurRadius.toFloat(), 0f..80f, "${theme.backgroundBlurRadius}px", { b ->
-            repository.updateThemeConfig { it.copy(backgroundBlurRadius = b.toInt()) }
+            writeFeedback.reportIfFailed(
+                repository.updateThemeConfig { it.copy(backgroundBlurRadius = b.toInt()) },
+                throttled = true
+            )
         })
     }
 }
 
 @NonRestartableComposable
 @Composable
-private fun AppearanceDrawerBgControls(theme: ThemeConfig, repository: MinusOneRepository) {
+private fun AppearanceDrawerBgControls(
+    theme: ThemeConfig,
+    repository: MinusOneRepository,
+    writeFeedback: SettingsWriteFeedback
+) {
     val drawerIdx = when {
         theme.panelBgAlphaPercent == 0 -> 0
         !com.example.globalminusone.core.color.isDarkSurfaceRgb(theme.panelBgColorHex) -> 1
@@ -267,7 +284,7 @@ private fun AppearanceDrawerBgControls(theme: ThemeConfig, repository: MinusOneR
         title = "面板底框",
         options = listOf("透明无底", "亮色底框", "暗色底框"),
         selectedIndex = drawerIdx,
-        onSelect = { idx -> applyDrawerPreset(repository, idx) },
+        onSelect = { idx -> writeFeedback.reportIfFailed(applyDrawerPreset(repository, idx)) },
         optionHints = listOf(
             "隐藏面板底板，仅保留卡片悬浮在桌面之上",
             "为整个面板增加浅色毛玻璃底板",
@@ -275,31 +292,36 @@ private fun AppearanceDrawerBgControls(theme: ThemeConfig, repository: MinusOneR
         )
     )
     WorkspaceSliderRow("底框不透明度", theme.panelBgAlphaPercent.toFloat(), 0f..100f, "${theme.panelBgAlphaPercent}%", { alpha ->
-        repository.updateThemeConfig {
-            val defaultHex = if (it.isDarkMode) 0xFF18181BL else 0xFFF2F3F6L
-            val hex = if (it.panelBgColorHex == 0L) defaultHex else it.panelBgColorHex
-            it.copy(panelBgColorHex = hex, panelBgAlphaPercent = alpha.toInt())
-        }
+        writeFeedback.reportIfFailed(
+            repository.updateThemeConfig {
+                val defaultHex = if (it.isDarkMode) 0xFF18181BL else 0xFFF2F3F6L
+                val hex = if (it.panelBgColorHex == 0L) defaultHex else it.panelBgColorHex
+                it.copy(panelBgColorHex = hex, panelBgAlphaPercent = alpha.toInt())
+            },
+            throttled = true
+        )
     })
 }
 
-private fun applyDrawerPreset(repository: MinusOneRepository, idx: Int) {
-    when (idx) {
-        0 -> repository.updateThemeConfig { it.copy(panelBgAlphaPercent = 0) }
-        1 -> repository.updateThemeConfig {
-            val a = if (it.panelBgAlphaPercent == 0) 85 else it.panelBgAlphaPercent
-            it.copy(panelBgColorHex = 0xFFF2F3F6L, panelBgAlphaPercent = a)
-        }
-        else -> repository.updateThemeConfig {
-            val a = if (it.panelBgAlphaPercent == 0) 85 else it.panelBgAlphaPercent
-            it.copy(panelBgColorHex = 0xFF18181BL, panelBgAlphaPercent = a)
-        }
+private fun applyDrawerPreset(repository: MinusOneRepository, idx: Int): Boolean = when (idx) {
+    0 -> repository.updateThemeConfig { it.copy(panelBgAlphaPercent = 0) }
+    1 -> repository.updateThemeConfig {
+        val a = if (it.panelBgAlphaPercent == 0) 85 else it.panelBgAlphaPercent
+        it.copy(panelBgColorHex = 0xFFF2F3F6L, panelBgAlphaPercent = a)
+    }
+    else -> repository.updateThemeConfig {
+        val a = if (it.panelBgAlphaPercent == 0) 85 else it.panelBgAlphaPercent
+        it.copy(panelBgColorHex = 0xFF18181BL, panelBgAlphaPercent = a)
     }
 }
 
 @NonRestartableComposable
 @Composable
-private fun AppearanceDockSection(theme: ThemeConfig, repository: MinusOneRepository) {
+private fun AppearanceDockSection(
+    theme: ThemeConfig,
+    repository: MinusOneRepository,
+    writeFeedback: SettingsWriteFeedback
+) {
     val dockColors = listOf(
         "跟随" to -1L,
         "纯白" to 0xFFFFFFFFL,
@@ -322,7 +344,7 @@ private fun AppearanceDockSection(theme: ThemeConfig, repository: MinusOneReposi
             title = "底框模式",
             options = listOf("跟随主题", "透明无底", "亮色底框", "暗色底框"),
             selectedIndex = dockModeIdx,
-            onSelect = { idx -> applyDockPreset(repository, idx) },
+            onSelect = { idx -> writeFeedback.reportIfFailed(applyDockPreset(repository, idx)) },
             optionHints = listOf(
                 "底部工具栏自动匹配当前面板的亮/暗极性",
                 "隐藏工具栏底板，图标与页码胶囊轻盈悬浮",
@@ -336,22 +358,30 @@ private fun AppearanceDockSection(theme: ThemeConfig, repository: MinusOneReposi
             selectedHex = theme.dockBgColorHex ?: -1L,
             enabled = dockVisible,
             onSelect = { hex ->
-                repository.updateThemeConfig {
-                    val chosen = if (hex < 0L) null else hex
-                    it.copy(dockBgColorHex = chosen)
-                }
+                writeFeedback.reportIfFailed(
+                    repository.updateThemeConfig {
+                        val chosen = if (hex < 0L) null else hex
+                        it.copy(dockBgColorHex = chosen)
+                    }
+                )
             }
         )
         WorkspaceSliderRow("工具栏不透明度", theme.dockBgAlphaPercent.toFloat(), 0f..100f, "${theme.dockBgAlphaPercent}%", { a ->
-            repository.updateThemeConfig { it.copy(dockBgAlphaPercent = a.toInt()) }
+            writeFeedback.reportIfFailed(
+                repository.updateThemeConfig { it.copy(dockBgAlphaPercent = a.toInt()) },
+                throttled = true
+            )
         }, valueTextFormatter = { "${it.toInt()}%" })
         WorkspaceSliderRow("工具栏圆角", theme.dockCornerRadiusDp.toFloat(), 0f..28f, "${theme.dockCornerRadiusDp}dp", { r ->
-            repository.updateThemeConfig { it.copy(dockCornerRadiusDp = r.toInt()) }
+            writeFeedback.reportIfFailed(
+                repository.updateThemeConfig { it.copy(dockCornerRadiusDp = r.toInt()) },
+                throttled = true
+            )
         }, enabled = dockVisible, valueTextFormatter = { "${it.toInt()}dp" })
     }
 }
 
-private fun applyDockPreset(repository: MinusOneRepository, idx: Int) {
+private fun applyDockPreset(repository: MinusOneRepository, idx: Int): Boolean =
     repository.updateThemeConfig { cur ->
         val restoreAlpha = if (cur.dockBgAlphaPercent == 0) 94 else cur.dockBgAlphaPercent
         when (idx) {
@@ -361,11 +391,14 @@ private fun applyDockPreset(repository: MinusOneRepository, idx: Int) {
             else -> cur.copy(dockBgColorHex = 0xFF18181BL, dockBgAlphaPercent = restoreAlpha)
         }
     }
-}
 
 @NonRestartableComposable
 @Composable
-private fun AppearanceCardTypographySection(theme: ThemeConfig, repository: MinusOneRepository) {
+private fun AppearanceCardTypographySection(
+    theme: ThemeConfig,
+    repository: MinusOneRepository,
+    writeFeedback: SettingsWriteFeedback
+) {
     val colors = GmoTheme.colors
     val mistBlueHex = resolveGmoAccentTokens(GmoAccentPreset.MIST_BLUE, isDark = true).accentArgb
     val textColors = listOf("深炭黑" to 0xFF1D2026L, "纯白" to 0xFFFFFFFFL, "柔灰白" to 0xFFEAEAEFL, "雾蓝" to mistBlueHex)
@@ -380,76 +413,116 @@ private fun AppearanceCardTypographySection(theme: ThemeConfig, repository: Minu
             textSecondary = colors.textSecondary,
             onSelect = { hex ->
                 hex?.let { chosen ->
-                    repository.updateThemeConfig {
-                        com.example.globalminusone.data.policy.applyGlobalCardBgColor(it, chosen)
-                    }
+                    writeFeedback.reportIfFailed(
+                        repository.updateThemeConfig {
+                            com.example.globalminusone.data.policy.applyGlobalCardBgColor(it, chosen)
+                        }
+                    )
                 }
             }
         )
         WorkspaceSliderRow("卡片不透明度", effectiveCardAlpha.toFloat(), 0f..100f, "${effectiveCardAlpha}%", { a ->
-            repository.updateThemeConfig {
-                com.example.globalminusone.data.policy.applyGlobalCardBgAlpha(it, a.toInt())
-            }
+            writeFeedback.reportIfFailed(
+                repository.updateThemeConfig {
+                    com.example.globalminusone.data.policy.applyGlobalCardBgAlpha(it, a.toInt())
+                },
+                throttled = true
+            )
         })
         WorkspaceSliderRow("卡片圆角", theme.cardCornerRadiusDp.toFloat(), 0f..50f, "${theme.cardCornerRadiusDp}dp", { r ->
-            repository.updateThemeConfig { it.copy(cardCornerRadiusDp = r.toInt()) }
+            writeFeedback.reportIfFailed(
+                repository.updateThemeConfig { it.copy(cardCornerRadiusDp = r.toInt()) },
+                throttled = true
+            )
         })
         WorkspaceSliderRow(
             "卡片间距",
             theme.cardSpacingDp.coerceIn(MIN_CARD_SPACING_DP, MAX_CARD_SPACING_DP).toFloat(),
             MIN_CARD_SPACING_DP.toFloat()..MAX_CARD_SPACING_DP.toFloat(),
             "${theme.cardSpacingDp}dp",
-            { s -> repository.updateThemeConfig { it.copy(cardSpacingDp = s.toInt()) } }
+            { s ->
+                writeFeedback.reportIfFailed(
+                    repository.updateThemeConfig { it.copy(cardSpacingDp = s.toInt()) },
+                    throttled = true
+                )
+            }
         )
         WorkspaceColorSwatchStrip("文字与标题颜色", textColors, theme.defaultTextColorHex) { hex ->
-            repository.updateThemeConfig { it.copy(defaultTextColorHex = hex, titleColorHex = hex) }
+            writeFeedback.reportIfFailed(
+                repository.updateThemeConfig { it.copy(defaultTextColorHex = hex, titleColorHex = hex) }
+            )
         }
         WorkspaceSliderRow("正文不透明度", theme.textAlphaPercent.toFloat(), 10f..100f, "${theme.textAlphaPercent}%", { a ->
-            repository.updateThemeConfig { it.copy(textAlphaPercent = a.toInt()) }
+            writeFeedback.reportIfFailed(
+                repository.updateThemeConfig { it.copy(textAlphaPercent = a.toInt()) },
+                throttled = true
+            )
         })
         WorkspaceSliderRow("标题不透明度", theme.titleAlphaPercent.toFloat(), 10f..100f, "${theme.titleAlphaPercent}%", { a ->
-            repository.updateThemeConfig { it.copy(titleAlphaPercent = a.toInt()) }
+            writeFeedback.reportIfFailed(
+                repository.updateThemeConfig { it.copy(titleAlphaPercent = a.toInt()) },
+                throttled = true
+            )
         })
     }
 }
 
 @NonRestartableComposable
 @Composable
-private fun AppearanceCanvasSection(theme: ThemeConfig, repository: MinusOneRepository) {
+private fun AppearanceCanvasSection(
+    theme: ThemeConfig,
+    repository: MinusOneRepository,
+    writeFeedback: SettingsWriteFeedback
+) {
     WorkspaceSectionCard(title = "面板尺寸与位置") {
         WorkspaceSliderRow("宽度", theme.panelWidthPercent.toFloat(), 30f..100f, "${theme.panelWidthPercent}%", { w ->
-            repository.updateThemeConfig { it.copy(panelWidthPercent = w.toInt()) }
+            writeFeedback.reportIfFailed(
+                repository.updateThemeConfig { it.copy(panelWidthPercent = w.toInt()) },
+                throttled = true
+            )
         })
         WorkspaceSliderRow("高度", theme.panelHeightPercent.toFloat(), 30f..100f, "${theme.panelHeightPercent}%", { h ->
-            repository.updateThemeConfig { it.copy(panelHeightPercent = h.toInt()) }
+            writeFeedback.reportIfFailed(
+                repository.updateThemeConfig { it.copy(panelHeightPercent = h.toInt()) },
+                throttled = true
+            )
         })
         WorkspaceSliderRow("屏幕边缘留白", theme.edgeMarginPercent.toFloat(), 0f..15f, "${theme.edgeMarginPercent}%", { m ->
-            repository.updateThemeConfig { it.copy(edgeMarginPercent = m.toInt()) }
+            writeFeedback.reportIfFailed(
+                repository.updateThemeConfig { it.copy(edgeMarginPercent = m.toInt()) },
+                throttled = true
+            )
         })
         val horizPct = theme.panelHorizontalOffsetPercent
         WorkspaceSliderRow("横向位置 (0%贴边)", horizPct.toFloat(), 0f..100f, "$horizPct%", { x ->
-            repository.updateThemeConfig { it.copy(panelHorizontalOffsetPercent = x.toInt()) }
+            writeFeedback.reportIfFailed(
+                repository.updateThemeConfig { it.copy(panelHorizontalOffsetPercent = x.toInt()) },
+                throttled = true
+            )
         })
         val vertPct = theme.panelVerticalPositionPercent
         WorkspaceSliderRow("纵向位置", vertPct.toFloat(), 0f..100f, "$vertPct%", { y ->
-            repository.updateThemeConfig { it.copy(panelVerticalPositionPercent = y.toInt()) }
+            writeFeedback.reportIfFailed(
+                repository.updateThemeConfig { it.copy(panelVerticalPositionPercent = y.toInt()) },
+                throttled = true
+            )
         })
         WorkspaceSwitchRow(
             "覆盖状态栏 / 异形屏",
             theme.coverStatusBar,
-            { checked -> repository.updateThemeConfig { it.copy(coverStatusBar = checked) } },
+            { checked -> writeFeedback.reportIfFailed(repository.updateThemeConfig { it.copy(coverStatusBar = checked) }) },
             subtitle = "非异形屏开启可能遮挡顶部内容"
         )
         WorkspaceSwitchRow(
             "横屏自适应面板尺寸",
             theme.adaptLandscapeGeometry,
-            { checked -> repository.updateThemeConfig { it.copy(adaptLandscapeGeometry = checked) } },
+            { checked -> writeFeedback.reportIfFailed(repository.updateThemeConfig { it.copy(adaptLandscapeGeometry = checked) }) },
             subtitle = "手机横屏时自动限宽并释放高度"
         )
         WorkspaceSwitchRow(
             "大屏允许超宽面板",
             theme.ignoreLargeScreenWidthCap,
-            { checked -> repository.updateThemeConfig { it.copy(ignoreLargeScreenWidthCap = checked) } },
+            { checked -> writeFeedback.reportIfFailed(repository.updateThemeConfig { it.copy(ignoreLargeScreenWidthCap = checked) }) },
             subtitle = "关闭时平板/折叠屏自动限制最大物理宽度"
         )
         if (theme.landscapeGeometryOverride != null) {
@@ -467,7 +540,11 @@ private fun AppearanceCanvasSection(theme: ThemeConfig, repository: MinusOneRepo
                         message = "将清除已保存的横屏独立面板位置与宽高，恢复横屏自动自适应布局。",
                         confirmLabel = "确认重置",
                         destructive = true,
-                        onConfirm = { repository.updateThemeConfig { it.copy(landscapeGeometryOverride = null) } }
+                        onConfirm = {
+                            writeFeedback.reportIfFailed(
+                                repository.updateThemeConfig { it.copy(landscapeGeometryOverride = null) }
+                            )
+                        }
                     ),
                     onDismiss = { confirmResetLandscape = false }
                 )
@@ -481,7 +558,8 @@ private fun AppearanceAppThemeSection(
     followSystem: Boolean,
     darkMode: Boolean,
     dynamicColor: Boolean,
-    repository: MinusOneRepository
+    repository: MinusOneRepository,
+    writeFeedback: SettingsWriteFeedback
 ) {
     val context = LocalContext.current
     val colors = GmoTheme.colors
@@ -505,19 +583,22 @@ private fun AppearanceAppThemeSection(
     val dynamicColorActive = dynamicColor && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S
     WorkspaceSectionCard(title = "设置界面配色") {
         WorkspaceOptionStrip("深浅色模式", listOf("跟随系统", "亮色", "暗色"), selectedIdx, { idx ->
-            when (idx) {
+            val ok = when (idx) {
                 0 -> repository.updateAdvancedConfig { it.copy(settingsFollowSystemTheme = true) }
                 1 -> repository.updateAdvancedConfig { it.copy(settingsFollowSystemTheme = false, settingsDarkMode = false) }
                 else -> repository.updateAdvancedConfig { it.copy(settingsFollowSystemTheme = false, settingsDarkMode = true) }
             }
+            writeFeedback.reportIfFailed(ok)
         })
         AppearanceAccentPresetBlock(
             accentItems = accentItems,
             activeAccent = activeAccent,
             dynamicColorActive = dynamicColorActive,
             onSelectAccent = { preset ->
-                if (!UiAppearanceStore.setAccentPreset(context, preset)) {
-                    Toast.makeText(context, "强调色保存失败，请重试", Toast.LENGTH_SHORT).show()
+                UiAppearanceStore.enqueueAccentPreset(context, preset) { saved ->
+                    if (!saved) {
+                        Toast.makeText(context, "强调色保存失败，请重试", Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
         )
@@ -525,7 +606,11 @@ private fun AppearanceAppThemeSection(
             WorkspaceSwitchRow(
                 title = "Material You 壁纸动态取色",
                 checked = dynamicColor,
-                onCheckedChange = { enabled -> repository.updateAppearanceConfig { it.copy(useDynamicColor = enabled) } },
+                onCheckedChange = { enabled ->
+                    writeFeedback.reportIfFailed(
+                        repository.updateAppearanceConfig { it.copy(useDynamicColor = enabled) }
+                    )
+                },
                 subtitle = "Android 12+ 跟随壁纸统一调整全局强调色与系统控件色（开启后覆盖上方固定强调色）"
             )
         }

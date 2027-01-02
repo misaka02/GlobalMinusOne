@@ -320,12 +320,17 @@ public final class PrivilegedChromeEngine {
         }
         return null;
     }
-    private boolean hasEscapedLaunch(Context context) throws Exception {
+    private boolean hasEscapedLaunch(Context context) {
         int expected = virtualDisplay.getDisplay().getDisplayId();
+        ActivityManager am = (ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE);
+        if (am == null) return false;
+        java.util.List<ActivityManager.RunningTaskInfo> tasks = am.getRunningTasks(128);
+        if (tasks == null) return false;
         boolean escaped = false;
-        for (ActivityManager.RunningTaskInfo task : ((ActivityManager) context.getSystemService(Context.ACTIVITY_SERVICE)).getRunningTasks(128)) {
+        for (ActivityManager.RunningTaskInfo task : tasks) {
             if (isMarkedTask(task)) {
-                if (task.getClass().getField("displayId").getInt(task) != expected) escaped = true;
+                int taskDisplay = EmbeddedAppDisplaySupport.readDisplayId(task);
+                if (taskDisplay >= 0 && taskDisplay != expected) escaped = true;
             }
         }
         return escaped;

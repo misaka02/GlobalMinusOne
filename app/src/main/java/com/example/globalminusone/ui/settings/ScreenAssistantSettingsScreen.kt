@@ -35,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -62,7 +63,9 @@ import com.example.globalminusone.screenassistant.SystemViewCaptureBridge
 import com.example.globalminusone.service.OverlayService
 import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.collectStateSlice
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.example.globalminusone.ui.shared.GmoConfirmSpec
@@ -78,13 +81,138 @@ private data class SaSecretSnapshot(
     val loaded: Boolean = false
 )
 
-internal fun resolveScreenAssistantScrollIndex(group: String): Int? = when (group) {
-    "OCR" -> 1
-    "TRANSLATE" -> 2
-    "ATTACHMENTS" -> 3
-    "BREENO" -> 4
-    else -> null
+internal fun resolveScreenAssistantScrollIndex(
+    group: String,
+    expandedGroups: Set<String> = emptySet(),
+    showCustomLibre: Boolean = false,
+    showBilibiliInfo: Boolean = false,
+    lexiconCount: Int = 0
+): Int? {
+    val ocrExtra = if ("OCR" in expandedGroups) 8 else 0
+    val translateBodyCount = 5 + (if (showCustomLibre) 1 else 0) + (if (showBilibiliInfo) 1 else 0)
+    val translateExtra = if ("TRANSLATE" in expandedGroups) translateBodyCount + 1 else 0
+    val attachmentsBodyCount = 1 + maxOf(1, lexiconCount)
+    val attachmentsExtra = if ("ATTACHMENTS" in expandedGroups) attachmentsBodyCount + 1 else 0
+    return when (group) {
+        "OCR" -> 1
+        "TRANSLATE" -> 2 + ocrExtra
+        "ATTACHMENTS" -> 3 + ocrExtra + translateExtra
+        "BREENO" -> 4 + ocrExtra + translateExtra + attachmentsExtra
+        else -> null
+    }
 }
+
+internal fun applyOcrModelPackSelection(
+    packId: String,
+    persistPack: (String) -> Boolean,
+    shutdownEngine: () -> Unit
+): Boolean {
+    val saved = persistPack(packId)
+    if (saved) shutdownEngine()
+    return saved
+}
+
+internal sealed interface EndpointSaveOutcome {
+    data class Saved(val secretWritten: Boolean) : EndpointSaveOutcome
+    data class SecretWriteFailed(val message: String) : EndpointSaveOutcome
+    data class ConfigWriteFailed(val secretRolledBack: Boolean, val message: String) : EndpointSaveOutcome
+}
+
+internal suspend fun commitEndpointAndSecretTransaction(
+    nextSecret: String?,
+    readPreviousSecret: suspend () -> String,
+    writeSecret: suspend (String) -> Boolean,
+    persistConfig: () -> Boolean
+): EndpointSaveOutcome {
+    if (nextSecret == null) {
+        return if (persistConfig()) {
+            EndpointSaveOutcome.Saved(secretWritten = false)
+        } else {
+            EndpointSaveOutcome.ConfigWriteFailed(
+                secretRolledBack = true,
+                message = "保存接口配置失败，请检查存储状态后重试"
+            )
+        }
+    }
+    val previousSecret = readPreviousSecret()
+    if (!writeSecret(nextSecret)) {
+        return EndpointSaveOutcome.SecretWriteFailed(
+            message = "密钥加密存储失败，接口地址与模型未变更，请检查系统密钥库状态"
+        )
+    }
+    if (persistConfig()) {
+        return EndpointSaveOutcome.Saved(secretWritten = true)
+    }
+    val rolledBack = writeSecret(previousSecret)
+    return EndpointSaveOutcome.ConfigWriteFailed(
+        secretRolledBack = rolledBack,
+        message = if (rolledBack) {
+            "保存接口配置失败，已回滚密钥变更"
+        } else {
+            "保存接口配置失败且密钥回滚失败，请检查系统密钥库状态"
+        }
+    )
+}
+
+internal enum class EndpointPresetAction {
+    APPLY_URL_MODEL_ONLY,
+    APPLY_WITH_BILIBILI_KEY,
+    CONFIRM_OVERWRITE_EXISTING_KEY
+}
+
+internal fun evaluateEndpointPresetAction(
+    presetUrl: String,
+    initialKey: String?,
+    currentKey: String,
+    keyReady: Boolean
+): EndpointPresetAction {
+    if (initialKey == null || !presetUrl.contains("index-translate.bilibili.com", ignoreCase = true)) {
+        return EndpointPresetAction.APPLY_URL_MODEL_ONLY
+    }
+    if (!keyReady) return EndpointPresetAction.CONFIRM_OVERWRITE_EXISTING_KEY
+    val hasExistingCustomKey = (currentKey.isNotBlank() && !currentKey.equals("index", ignoreCase = true)) ||
+        (initialKey.isNotBlank() && !initialKey.equals("index", ignoreCase = true))
+    return if (hasExistingCustomKey) {
+        EndpointPresetAction.CONFIRM_OVERWRITE_EXISTING_KEY
+    } else {
+        EndpointPresetAction.APPLY_WITH_BILIBILI_KEY
+    }
+}
+
+internal sealed interface LexiconDeleteOutcome {
+    data object Deleted : LexiconDeleteOutcome
+    data class ConfigClearFailed(val message: String) : LexiconDeleteOutcome
+    data class FileDeleteFailed(val message: String) : LexiconDeleteOutcome
+}
+
+internal suspend fun deleteLexiconWithConfigConsistency(
+    targetName: String,
+    isCurrentlyActive: Boolean,
+    clearActiveConfig: () -> Boolean,
+    restoreActiveConfig: () -> Boolean,
+    deleteFilesOnDisk: suspend () -> Result<Unit>
+): LexiconDeleteOutcome {
+    if (isCurrentlyActive && !clearActiveConfig()) {
+        return LexiconDeleteOutcome.ConfigClearFailed(
+            "无法解除当前启用词库「$targetName」的配置绑定，已取消删除"
+        )
+    }
+    val deleteResult = deleteFilesOnDisk()
+    return deleteResult.fold(
+        onSuccess = { LexiconDeleteOutcome.Deleted },
+        onFailure = { err ->
+            if (isCurrentlyActive) restoreActiveConfig()
+            LexiconDeleteOutcome.FileDeleteFailed(
+                "删除词库失败：${err.message ?: "请稍后重试"}"
+            )
+        }
+    )
+}
+
+private data class ScreenAssistantPendingScroll(
+    val group: String,
+    val nonce: Long
+)
 
 @Composable
 internal fun ScreenAssistantSettingsScreen(
@@ -133,16 +261,45 @@ internal fun ScreenAssistantSettingsScreen(
     var expandedGroups by rememberExpandedGroups(initialExpandedGroup, defaultGroup = "OCR")
     val listState = rememberLazyListState()
     var breenoProbeTrigger by remember { mutableIntStateOf(0) }
+    var pendingScroll by remember { mutableStateOf<ScreenAssistantPendingScroll?>(null) }
+    var lexicons by remember { mutableStateOf<List<DownloadedLexiconAttachment>>(emptyList()) }
     LaunchedEffect(forceExpandOcrToken) {
-        if (forceExpandOcrToken > 0L) {
+        if (forceExpandOcrToken > 0L && initialExpandedGroup.isBlank()) {
             expandedGroups = expandedGroups + "OCR"
         }
     }
     LaunchedEffect(initialExpandedGroup, jumpNonce) {
         if (initialExpandedGroup.isNotBlank()) {
             expandedGroups = setOf(initialExpandedGroup)
-            resolveScreenAssistantScrollIndex(initialExpandedGroup)?.let { listState.animateScrollToItem(it) }
-            latestConsume(jumpNonce)
+            if (resolveScreenAssistantScrollIndex(initialExpandedGroup) != null) {
+                pendingScroll = ScreenAssistantPendingScroll(initialExpandedGroup, jumpNonce)
+            } else {
+                latestConsume(jumpNonce)
+            }
+        }
+    }
+    LaunchedEffect(
+        pendingScroll,
+        expandedGroups,
+        config.traditionalProvider,
+        config.translateEngine,
+        lexicons.size
+    ) {
+        val target = pendingScroll ?: return@LaunchedEffect
+        val targetIdx = resolveScreenAssistantScrollIndex(
+            group = target.group,
+            expandedGroups = expandedGroups,
+            showCustomLibre = config.traditionalProvider == TraditionalTranslateProvider.CUSTOM_LIBRE,
+            showBilibiliInfo = config.translateEngine == ScreenTranslateEngine.BILIBILI_INDEX,
+            lexiconCount = lexicons.size
+        )
+        if (targetIdx != null) {
+            snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > targetIdx }
+            listState.animateScrollToItem(targetIdx)
+        }
+        if (pendingScroll == target) {
+            pendingScroll = null
+            latestConsume(target.nonce)
         }
     }
 
@@ -162,7 +319,6 @@ internal fun ScreenAssistantSettingsScreen(
     var sharedPoolDialogSlot by remember { mutableStateOf<com.example.globalminusone.data.ai.AiUsageSlot?>(null) }
 
 
-    var lexicons by remember { mutableStateOf<List<DownloadedLexiconAttachment>>(emptyList()) }
     var breenoProbe by remember { mutableStateOf<BreenoProbeSnapshot?>(null) }
     var lsposedPingStatus by remember { mutableStateOf<SystemViewCaptureBridge.PingStatus?>(null) }
 
@@ -202,13 +358,17 @@ internal fun ScreenAssistantSettingsScreen(
                 val res = ScreenAssistantAttachmentManager.importLexiconFromUri(context, uri)
                 res.onSuccess { added ->
                     refreshAttachments()
-                    updateSaConfig {
+                    val activated = updateSaConfig {
                         it.copy(
                             activeLexiconId = added.id,
                             activeLexiconName = added.name
                         )
                     }
-                    Toast.makeText(context, "已导入词库「${added.name}」(${added.entryCount} 条)", Toast.LENGTH_SHORT).show()
+                    if (activated) {
+                        Toast.makeText(context, "已导入并启用词库「${added.name}」(${added.entryCount} 条)", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "词库「${added.name}」文件已导入，但自动启用保存失败，请稍后手动启用", Toast.LENGTH_LONG).show()
+                    }
                 }.onFailure { err ->
                     Toast.makeText(context, "导入失败: ${err.message}", Toast.LENGTH_LONG).show()
                 }
@@ -257,14 +417,19 @@ internal fun ScreenAssistantSettingsScreen(
                         allowRootPrivilege = rootModeEnabled || config.usePrivilegedCapture,
                         probeNonce = breenoProbeTrigger,
                         onSelectPack = { id ->
-                            com.example.globalminusone.screenassistant.NativeOcrRunner.shutdown()
-                            updateSaConfig {
-                                it.copy(
-                                    ocrEngine = ScreenOcrEngine.PPOCR_WASM,
-                                    wasmOcrPackId = id,
-                                    ppOcrLangPack = id
-                                )
-                            }
+                            applyOcrModelPackSelection(
+                                packId = id,
+                                persistPack = { packId ->
+                                    updateSaConfig {
+                                        it.copy(
+                                            ocrEngine = ScreenOcrEngine.PPOCR_WASM,
+                                            wasmOcrPackId = packId,
+                                            ppOcrLangPack = packId
+                                        )
+                                    }
+                                },
+                                shutdownEngine = { com.example.globalminusone.screenassistant.NativeOcrRunner.shutdown() }
+                            )
                         }
                     )
                 }
@@ -349,19 +514,20 @@ internal fun ScreenAssistantSettingsScreen(
                         summary = "开启后将自动连接已授权的 Root 或主动弹出 Shizuku 授权\n$privStatus",
                         checked = config.usePrivilegedCapture,
                         onCheckedChange = { enabled ->
-                            updateSaConfig { it.copy(usePrivilegedCapture = enabled) }
-                            if (enabled) {
-                                com.example.globalminusone.screenassistant.ScreenCaptureHub.clearShizukuCooldown()
-                                if (com.example.globalminusone.screenassistant.ScreenCaptureHub.shizukuAvailable() &&
-                                    !com.example.globalminusone.screenassistant.ScreenCaptureHub.shizukuAuthorized()
-                                ) {
-                                    scope.launch {
-                                        com.example.globalminusone.screenassistant.ScreenCaptureHub.requestShizukuAuthorization()
-                                        breenoProbeTrigger++
+                            if (updateSaConfig { it.copy(usePrivilegedCapture = enabled) }) {
+                                if (enabled) {
+                                    com.example.globalminusone.screenassistant.ScreenCaptureHub.clearShizukuCooldown()
+                                    if (com.example.globalminusone.screenassistant.ScreenCaptureHub.shizukuAvailable() &&
+                                        !com.example.globalminusone.screenassistant.ScreenCaptureHub.shizukuAuthorized()
+                                    ) {
+                                        scope.launch {
+                                            com.example.globalminusone.screenassistant.ScreenCaptureHub.requestShizukuAuthorization()
+                                            breenoProbeTrigger++
+                                        }
                                     }
                                 }
+                                breenoProbeTrigger++
                             }
-                            breenoProbeTrigger++
                         }
                     )
                 }
@@ -639,8 +805,9 @@ internal fun ScreenAssistantSettingsScreen(
             options = options.map { "${it.label}\n${it.description}" },
             selectedIndex = currentIdx,
             onSelect = { idx ->
-                updateSaConfig { it.copy(ocrEngine = options[idx]) }
-                showOcrEngineDialog = false
+                if (updateSaConfig { it.copy(ocrEngine = options[idx]) }) {
+                    showOcrEngineDialog = false
+                }
             },
             onDismiss = { showOcrEngineDialog = false }
         )
@@ -653,8 +820,9 @@ internal fun ScreenAssistantSettingsScreen(
             options = options.map { "${it.label}\n${it.description}" },
             selectedIndex = options.indexOf(config.translateEngine),
             onSelect = { idx ->
-                updateSaConfig { it.copy(translateEngine = options[idx]) }
-                showTranslateEngineDialog = false
+                if (updateSaConfig { it.copy(translateEngine = options[idx]) }) {
+                    showTranslateEngineDialog = false
+                }
             },
             onDismiss = { showTranslateEngineDialog = false }
         )
@@ -667,8 +835,9 @@ internal fun ScreenAssistantSettingsScreen(
             options = options.map { it.label },
             selectedIndex = options.indexOf(config.traditionalProvider),
             onSelect = { idx ->
-                updateSaConfig { it.copy(traditionalProvider = options[idx]) }
-                showTraditionalProviderDialog = false
+                if (updateSaConfig { it.copy(traditionalProvider = options[idx]) }) {
+                    showTraditionalProviderDialog = false
+                }
             },
             onDismiss = { showTraditionalProviderDialog = false }
         )
@@ -681,23 +850,61 @@ internal fun ScreenAssistantSettingsScreen(
             options = langs.map { targetLanguageLabel(it) },
             selectedIndex = langs.indexOf(config.targetLanguage).coerceAtLeast(0),
             onSelect = { idx ->
-                updateSaConfig { it.copy(targetLanguage = langs[idx]) }
-                showTargetLangDialog = false
+                if (updateSaConfig { it.copy(targetLanguage = langs[idx]) }) {
+                    showTargetLangDialog = false
+                }
             },
             onDismiss = { showTargetLangDialog = false }
         )
     }
 
-    fun saveEndpointSecret(key: String?, label: String, writer: (android.content.Context, String) -> Boolean) {
-        val appContext = context.applicationContext
-        if (key == null) {
-            Toast.makeText(appContext, "已保存${label}地址（本机密钥保持不变）", Toast.LENGTH_SHORT).show()
-            return
+    suspend fun writeEndpointSecretSerialized(
+        writer: (android.content.Context, String) -> Boolean,
+        value: String
+    ): Boolean {
+        val deferred = CompletableDeferred<Boolean>()
+        ScreenAssistantSecretStore.enqueueWrite(app, { appCtx -> writer(appCtx, value) }) { saved ->
+            deferred.complete(saved)
         }
-        ScreenAssistantSecretStore.enqueueWrite(appContext, { appCtx -> writer(appCtx, key) }) { saved ->
-            secretRefreshTick++
-            val msg = if (saved) "已保存${label}配置与加密本机密钥" else "接口配置已保存，但密钥加密存储失败，请检查系统密钥库状态"
-            Toast.makeText(appContext, msg, Toast.LENGTH_SHORT).show()
+        return deferred.await()
+    }
+
+    suspend fun saveEndpointAtomically(
+        label: String,
+        nextKey: String?,
+        reader: (android.content.Context) -> String,
+        writer: (android.content.Context, String) -> Boolean,
+        persistConfig: () -> Boolean,
+        onSavedSuccess: () -> Unit
+    ): String? {
+        val outcome = commitEndpointAndSecretTransaction(
+            nextSecret = nextKey,
+            readPreviousSecret = { withContext(Dispatchers.IO) { reader(app) } },
+            writeSecret = { secret -> writeEndpointSecretSerialized(writer, secret) },
+            persistConfig = persistConfig
+        )
+        return when (outcome) {
+            is EndpointSaveOutcome.Saved -> {
+                if (outcome.secretWritten) secretRefreshTick++
+                onSavedSuccess()
+                val msg = if (outcome.secretWritten) {
+                    "已保存${label}配置与加密本机密钥"
+                } else {
+                    "已保存${label}地址（本机密钥保持不变）"
+                }
+                Toast.makeText(app, msg, Toast.LENGTH_SHORT).show()
+                null
+            }
+            is EndpointSaveOutcome.SecretWriteFailed -> {
+                secretRefreshTick++
+                Toast.makeText(app, outcome.message, Toast.LENGTH_LONG).show()
+                outcome.message
+            }
+            is EndpointSaveOutcome.ConfigWriteFailed -> {
+                secretRefreshTick++
+                Toast.makeText(app, outcome.message, Toast.LENGTH_LONG).show()
+                outcome.message
+            }
         }
     }
 
@@ -714,10 +921,14 @@ internal fun ScreenAssistantSettingsScreen(
             ),
             helperNote = "提示：B站 Index-Translate 为免费公共接口（无需密钥，可留空或填 index）；DeepSeek 官网/App 免费，但开放平台 API 为按量付费，需自备 Key。",
             onConfirm = { url, model, key ->
-                if (updateSaConfig { it.copy(llmBaseUrl = url, llmModel = model) }) {
-                    showLlmConfigDialog = false
-                    saveEndpointSecret(key, "大模型翻译", ScreenAssistantSecretStore::setLlmApiKey)
-                }
+                saveEndpointAtomically(
+                    label = "大模型翻译",
+                    nextKey = key,
+                    reader = ScreenAssistantSecretStore::getLlmApiKey,
+                    writer = ScreenAssistantSecretStore::setLlmApiKey,
+                    persistConfig = { updateSaConfig { it.copy(llmBaseUrl = url, llmModel = model) } },
+                    onSavedSuccess = { showLlmConfigDialog = false }
+                )
             },
             onDismiss = { showLlmConfigDialog = false }
         )
@@ -730,10 +941,14 @@ internal fun ScreenAssistantSettingsScreen(
             initialKey = secrets.visionKey, keyReady = secrets.loaded,
             allowEmptyUrl = false,
             onConfirm = { url, model, key ->
-                if (updateSaConfig { it.copy(visionLlmBaseUrl = url, visionLlmModel = model) }) {
-                    showVisionOcrDialog = false
-                    saveEndpointSecret(key, "视觉 OCR", ScreenAssistantSecretStore::setVisionLlmApiKey)
-                }
+                saveEndpointAtomically(
+                    label = "视觉 OCR",
+                    nextKey = key,
+                    reader = ScreenAssistantSecretStore::getVisionLlmApiKey,
+                    writer = ScreenAssistantSecretStore::setVisionLlmApiKey,
+                    persistConfig = { updateSaConfig { it.copy(visionLlmBaseUrl = url, visionLlmModel = model) } },
+                    onSavedSuccess = { showVisionOcrDialog = false }
+                )
             },
             onDismiss = { showVisionOcrDialog = false }
         )
@@ -745,10 +960,14 @@ internal fun ScreenAssistantSettingsScreen(
             initialModel = null, modelLabel = "", initialKey = secrets.customOcrKey, keyReady = secrets.loaded,
             allowEmptyUrl = true,
             onConfirm = { url, _, key ->
-                if (updateSaConfig { it.copy(customOcrUrl = url) }) {
-                    showCustomOcrDialog = false
-                    saveEndpointSecret(key, "自定义 HTTP OCR", ScreenAssistantSecretStore::setCustomOcrApiKey)
-                }
+                saveEndpointAtomically(
+                    label = "自定义 HTTP OCR",
+                    nextKey = key,
+                    reader = ScreenAssistantSecretStore::getCustomOcrApiKey,
+                    writer = ScreenAssistantSecretStore::setCustomOcrApiKey,
+                    persistConfig = { updateSaConfig { it.copy(customOcrUrl = url) } },
+                    onSavedSuccess = { showCustomOcrDialog = false }
+                )
             },
             onDismiss = { showCustomOcrDialog = false }
         )
@@ -763,6 +982,9 @@ internal fun ScreenAssistantSettingsScreen(
                 if (updateSaConfig { it.copy(traditionalCustomUrl = url) }) {
                     showCustomLibreDialog = false
                     Toast.makeText(context, if (url.isBlank()) "已恢复默认 LibreTranslate 地址" else "已保存自定义 LibreTranslate 地址", Toast.LENGTH_SHORT).show()
+                    null
+                } else {
+                    "保存自定义 LibreTranslate 地址失败，请重试"
                 }
             },
             onDismiss = { showCustomLibreDialog = false }
@@ -778,28 +1000,52 @@ internal fun ScreenAssistantSettingsScreen(
                 destructive = true,
                 onConfirm = {
                     if (deletingLexicon) return@GmoConfirmSpec
+                    pendingDeleteLexicon = null
                     deletingLexicon = true
+                    val wasActive = config.activeLexiconId == target.id
                     scope.launch {
                         try {
-                            runCatchingCancellable {
-                                withContext(Dispatchers.IO) {
-                                    ScreenAssistantAttachmentManager.deleteLexicon(context, target.id)
+                            val outcome = deleteLexiconWithConfigConsistency(
+                                targetName = target.name,
+                                isCurrentlyActive = wasActive,
+                                clearActiveConfig = {
+                                    updateSaConfig { sa ->
+                                        if (sa.activeLexiconId == target.id) {
+                                            sa.copy(activeLexiconId = "", activeLexiconName = "")
+                                        } else sa
+                                    }
+                                },
+                                restoreActiveConfig = {
+                                    updateSaConfig { sa ->
+                                        if (sa.activeLexiconId.isEmpty()) {
+                                            sa.copy(activeLexiconId = target.id, activeLexiconName = target.name)
+                                        } else sa
+                                    }
+                                },
+                                deleteFilesOnDisk = {
+                                    runCatchingCancellable {
+                                        withContext(Dispatchers.IO) {
+                                            ScreenAssistantAttachmentManager.deleteLexicon(context, target.id)
+                                        }
+                                    }
                                 }
-                            }.onSuccess {
-                                updateSaConfig { sa ->
-                                    if (sa.activeLexiconId == target.id) {
-                                        sa.copy(activeLexiconId = "", activeLexiconName = "")
-                                    } else sa
+                            )
+                            when (outcome) {
+                                LexiconDeleteOutcome.Deleted -> {
+                                    refreshAttachments()
+                                    Toast.makeText(context, "已删除词库「${target.name}」", Toast.LENGTH_SHORT).show()
                                 }
-                                refreshAttachments()
-                                Toast.makeText(context, "已删除词库「${target.name}」", Toast.LENGTH_SHORT).show()
-                            }.onFailure { err ->
-                                AppRuntimeLogStore.warn(
-                                    RuntimeLogCategory.FILE,
-                                    "LEXICON_DELETE_FAIL",
-                                    err.message.orEmpty().take(80)
-                                )
-                                Toast.makeText(context, "删除词库失败：${err.message ?: "请稍后重试"}", Toast.LENGTH_LONG).show()
+                                is LexiconDeleteOutcome.ConfigClearFailed -> {
+                                    Toast.makeText(context, outcome.message, Toast.LENGTH_LONG).show()
+                                }
+                                is LexiconDeleteOutcome.FileDeleteFailed -> {
+                                    AppRuntimeLogStore.warn(
+                                        RuntimeLogCategory.FILE,
+                                        "LEXICON_DELETE_FAIL",
+                                        outcome.message.take(80)
+                                    )
+                                    Toast.makeText(context, outcome.message, Toast.LENGTH_LONG).show()
+                                }
                             }
                         } finally {
                             deletingLexicon = false
@@ -828,8 +1074,15 @@ internal fun ScreenAssistantSettingsScreen(
                             onSuccess = { res ->
                                 res.onSuccess { added ->
                                     refreshAttachments()
-                                    updateSaConfig { it.copy(activeLexiconId = added.id, activeLexiconName = added.name) }
-                                    Toast.makeText(context, "词库下载成功：${added.entryCount} 条", Toast.LENGTH_SHORT).show()
+                                    val activated = updateSaConfig {
+                                        it.copy(activeLexiconId = added.id, activeLexiconName = added.name)
+                                    }
+                                    val msg = if (activated) {
+                                        "词库下载并启用成功：${added.entryCount} 条"
+                                    } else {
+                                        "词库已下载（${added.entryCount} 条），但自动启用保存失败，请稍后手动启用"
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                                     showDownloadLexiconDialog = false
                                 }.onFailure { err ->
                                     Toast.makeText(context, "下载失败: ${err.message}", Toast.LENGTH_LONG).show()
@@ -860,9 +1113,10 @@ internal fun ScreenAssistantSettingsScreen(
             scrollableContent = true,
             confirmButton = {
                 Button(onClick = {
-                    updateSaConfig { it.copy(lsposedViewCaptureEnabled = true) }
-                    breenoProbeTrigger++
-                    showLsposedWarningDialog = false
+                    if (updateSaConfig { it.copy(lsposedViewCaptureEnabled = true) }) {
+                        breenoProbeTrigger++
+                        showLsposedWarningDialog = false
+                    }
                 }) { Text("确认开启") }
             },
             dismissButton = { TextButton(onClick = { showLsposedWarningDialog = false }) { Text("取消") } }
@@ -888,15 +1142,53 @@ private fun targetLanguageLabel(code: String): String = when (code) {
     else -> code
 }
 
-private fun resolveEndpointNextKey(
+internal fun resolveEndpointNextKey(
     initialKey: String?,
-    keyReady: Boolean,
     keyEdited: Boolean,
     apiKey: String
-): String? = if (initialKey != null && !keyReady && !keyEdited) null else apiKey.trim()
+): String? = if (initialKey == null || !keyEdited) null else apiKey.trim()
 
-private fun shouldPrefillBilibiliKey(initialKey: String?, presetUrl: String, currentKey: String): Boolean =
-    initialKey != null && presetUrl.contains("index-translate.bilibili.com", ignoreCase = true) && currentKey.isBlank()
+@androidx.compose.runtime.Stable
+private class EndpointDialogDraftState(
+    initialUrl: String,
+    val initialModel: String?,
+    val initialKey: String?,
+    val allowEmptyUrl: Boolean
+) {
+    var url by mutableStateOf(initialUrl)
+    var model by mutableStateOf(initialModel.orEmpty())
+    var apiKey by mutableStateOf(initialKey.orEmpty())
+    var keyEdited by mutableStateOf(false)
+    var attemptedSubmit by mutableStateOf(false)
+    var saving by mutableStateOf(false)
+    var submitError by mutableStateOf<String?>(null)
+    var pendingBilibiliPreset by mutableStateOf<Pair<String, String>?>(null)
+
+    val urlError: String? get() = validateHttpEndpointUrl(url, allowEmpty = allowEmptyUrl)
+    val modelError: String? get() = "模型名称不能为空".takeIf { initialModel != null && model.trim().isEmpty() }
+
+    fun syncLoadedKey(loadedKey: String?, keyReady: Boolean) {
+        if (keyReady && !keyEdited && loadedKey != null) apiKey = loadedKey
+    }
+
+    fun applyPreset(presetUrl: String, presetModel: String, setBilibiliKey: Boolean) {
+        url = presetUrl
+        if (initialModel != null) model = presetModel
+        if (setBilibiliKey) {
+            apiKey = "index"
+            keyEdited = true
+        }
+    }
+
+    fun onPresetClicked(presetUrl: String, presetModel: String, keyReady: Boolean) {
+        submitError = null
+        when (evaluateEndpointPresetAction(presetUrl, initialKey, apiKey, keyReady)) {
+            EndpointPresetAction.APPLY_URL_MODEL_ONLY -> applyPreset(presetUrl, presetModel, setBilibiliKey = false)
+            EndpointPresetAction.APPLY_WITH_BILIBILI_KEY -> applyPreset(presetUrl, presetModel, setBilibiliKey = true)
+            EndpointPresetAction.CONFIRM_OVERWRITE_EXISTING_KEY -> pendingBilibiliPreset = presetUrl to presetModel
+        }
+    }
+}
 
 @Composable
 private fun EndpointAndSecretDialog(
@@ -910,61 +1202,101 @@ private fun EndpointAndSecretDialog(
     allowEmptyUrl: Boolean = false,
     presets: List<Triple<String, String, String>> = emptyList(),
     helperNote: String? = null,
-    onConfirm: (url: String, model: String, key: String?) -> Unit,
+    onConfirm: suspend (url: String, model: String, key: String?) -> String?,
     onDismiss: () -> Unit
 ) {
-    var url by remember { mutableStateOf(initialUrl) }
-    var model by remember { mutableStateOf(initialModel.orEmpty()) }
-    var apiKey by remember { mutableStateOf(initialKey.orEmpty()) }
-    var keyEdited by remember { mutableStateOf(false) }
-    var attemptedSubmit by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val colors = GmoTheme.colors
+    val state = remember { EndpointDialogDraftState(initialUrl, initialModel, initialKey, allowEmptyUrl) }
     LaunchedEffect(initialKey, keyReady) {
-        if (keyReady && !keyEdited && initialKey != null) apiKey = initialKey
+        state.syncLoadedKey(initialKey, keyReady)
     }
-    val urlError = validateHttpEndpointUrl(url, allowEmpty = allowEmptyUrl)
-    val modelError = "模型名称不能为空".takeIf { initialModel != null && model.trim().isEmpty() }
-    val canConfirm = urlError == null && modelError == null
+
+    fun submitEndpoint() {
+        state.attemptedSubmit = true
+        state.submitError = null
+        if (state.urlError != null || state.modelError != null) return
+        val nextKey = resolveEndpointNextKey(initialKey, state.keyEdited, state.apiKey)
+        state.saving = true
+        scope.launch {
+            try {
+                state.submitError = onConfirm(state.url.trim(), state.model.trim(), nextKey)
+            } finally {
+                state.saving = false
+            }
+        }
+    }
 
     WorkspaceDialogFrame(
         title = title,
-        onDismiss = onDismiss,
+        onDismiss = { if (!state.saving) onDismiss() },
+        dismissOnClickOutside = !state.saving,
         scrollableContent = true,
         confirmButton = {
-            Button(
-                enabled = canConfirm,
-                onClick = {
-                    attemptedSubmit = true
-                    if (canConfirm) {
-                        onConfirm(url.trim(), model.trim(), resolveEndpointNextKey(initialKey, keyReady, keyEdited, apiKey))
-                    }
-                }
-            ) { Text("保存") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    ) {
-        EndpointPresetStrip(presets) { presetUrl, presetModel ->
-            url = presetUrl
-            if (initialModel != null) model = presetModel
-            if (shouldPrefillBilibiliKey(initialKey, presetUrl, apiKey)) {
-                apiKey = "index"; keyEdited = true
+            Button(enabled = !state.saving, onClick = ::submitEndpoint) {
+                Text(if (state.saving) "保存中…" else "保存")
             }
+        },
+        dismissButton = { TextButton(enabled = !state.saving, onClick = onDismiss) { Text("取消") } }
+    ) {
+        EndpointPresetStrip(presets, enabled = !state.saving) { presetUrl, presetModel ->
+            state.onPresetClicked(presetUrl, presetModel, keyReady)
         }
         EndpointDialogFields(
-            url = url,
+            url = state.url,
             urlLabel = urlLabel,
-            urlError = urlError.takeIf { attemptedSubmit || url.isNotEmpty() },
-            onUrlChange = { url = it },
+            urlError = state.urlError.takeIf { state.attemptedSubmit || state.url.isNotEmpty() },
+            onUrlChange = { state.url = it; state.submitError = null },
             showModel = initialModel != null,
-            model = model,
+            model = state.model,
             modelLabel = modelLabel,
-            modelError = modelError.takeIf { attemptedSubmit || model.isEmpty() },
-            onModelChange = { model = it },
+            modelError = state.modelError.takeIf { state.attemptedSubmit || state.model.isEmpty() },
+            onModelChange = { state.model = it; state.submitError = null },
             showKey = initialKey != null,
-            apiKey = apiKey,
+            apiKey = state.apiKey,
             keyReady = keyReady,
-            keyEdited = keyEdited,
-            onKeyChange = { apiKey = it; keyEdited = true },
+            keyEdited = state.keyEdited,
+            enabled = !state.saving,
+            onKeyChange = { state.apiKey = it; state.keyEdited = true; state.submitError = null },
             helperNote = helperNote
+        )
+        state.submitError?.let { err -> Text(text = err, fontSize = 12.sp, color = colors.destructive) }
+    }
+    BilibiliPresetOverwriteConfirmDialog(
+        pendingPreset = state.pendingBilibiliPreset,
+        keyReady = keyReady,
+        saving = state.saving,
+        onConfirm = { presetUrl, presetModel ->
+            state.applyPreset(presetUrl, presetModel, setBilibiliKey = true)
+            state.pendingBilibiliPreset = null
+        },
+        onDismiss = { state.pendingBilibiliPreset = null }
+    )
+}
+
+@Composable
+private fun BilibiliPresetOverwriteConfirmDialog(
+    pendingPreset: Pair<String, String>?,
+    keyReady: Boolean,
+    saving: Boolean,
+    onConfirm: (String, String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    pendingPreset?.let { (presetUrl, presetModel) ->
+        WorkspaceConfirmDialog(
+            spec = GmoConfirmSpec(
+                title = "切换为 B 站免 Key 预设？",
+                message = if (!keyReady) {
+                    "本机密钥仍在读取中，切换为 B 站免 Key 预设会将密钥覆盖为占位值「index」，可能覆盖已保存的 API Key。是否继续？"
+                } else {
+                    "检测到当前已有独立 API Key，切换为 B 站免 Key 预设会将该密钥覆盖为占位值「index」（不会把原密钥发给 B 站接口）。确定继续吗？"
+                },
+                confirmLabel = "确认切换并覆盖",
+                destructive = true,
+                onConfirm = { onConfirm(presetUrl, presetModel) }
+            ),
+            busy = saving,
+            onDismiss = onDismiss
         )
     }
 }
@@ -984,6 +1316,7 @@ private fun EndpointDialogFields(
     apiKey: String,
     keyReady: Boolean,
     keyEdited: Boolean,
+    enabled: Boolean = true,
     onKeyChange: (String) -> Unit,
     helperNote: String?
 ) {
@@ -992,6 +1325,7 @@ private fun EndpointDialogFields(
         value = url,
         onValueChange = onUrlChange,
         label = { Text(urlLabel) },
+        enabled = enabled,
         isError = urlError != null,
         supportingText = urlError?.let { err -> { Text(err, color = colors.destructive) } },
         singleLine = true,
@@ -1003,6 +1337,7 @@ private fun EndpointDialogFields(
             value = model,
             onValueChange = onModelChange,
             label = { Text(modelLabel) },
+            enabled = enabled,
             isError = modelError != null,
             supportingText = modelError?.let { err -> { Text(err, color = colors.destructive) } },
             singleLine = true,
@@ -1011,7 +1346,7 @@ private fun EndpointDialogFields(
         )
     }
     if (showKey) {
-        EndpointSecretField(apiKey, keyReady, keyEdited, onKeyChange)
+        EndpointSecretField(apiKey, keyReady, keyEdited, enabled, onKeyChange)
     }
     if (!helperNote.isNullOrBlank()) {
         Text(text = helperNote, fontSize = 11.sp, lineHeight = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -1019,12 +1354,19 @@ private fun EndpointDialogFields(
 }
 
 @Composable
-private fun EndpointSecretField(apiKey: String, keyReady: Boolean, keyEdited: Boolean, onChange: (String) -> Unit) {
+private fun EndpointSecretField(
+    apiKey: String,
+    keyReady: Boolean,
+    keyEdited: Boolean,
+    enabled: Boolean,
+    onChange: (String) -> Unit
+) {
     val keyHint = if (!keyReady && !keyEdited) "正在读取已保存密钥（留空不会覆盖）" else "API Key（仅存本机，不随配置分享）"
     com.example.globalminusone.ui.shared.GmoTextField(
         value = apiKey,
         onValueChange = onChange,
         label = { Text(keyHint) },
+        enabled = enabled,
         visualTransformation = PasswordVisualTransformation(),
         singleLine = true,
         modifier = Modifier.fillMaxWidth()
@@ -1034,6 +1376,7 @@ private fun EndpointSecretField(apiKey: String, keyReady: Boolean, keyEdited: Bo
 @Composable
 private fun EndpointPresetStrip(
     presets: List<Triple<String, String, String>>,
+    enabled: Boolean = true,
     onApply: (url: String, model: String) -> Unit
 ) {
     if (presets.isEmpty()) return
@@ -1041,6 +1384,7 @@ private fun EndpointPresetStrip(
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         presets.forEach { (label, presetUrl, presetModel) ->
             Button(
+                enabled = enabled,
                 onClick = { onApply(presetUrl, presetModel) },
                 shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
                 colors = ButtonDefaults.buttonColors(
@@ -1059,15 +1403,14 @@ private fun DownloadLexiconDialog(
     onDownload: (url: String, name: String, sha256: String, onDone: () -> Unit) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val colors = GmoTheme.colors
     var url by remember { mutableStateOf("") }
     var name by remember { mutableStateOf("自定义离线词库") }
     var sha256 by remember { mutableStateOf("") }
     var downloading by remember { mutableStateOf(false) }
-    val nameError = if (name.trim().isEmpty()) "词库名称不能为空" else null
+    var attemptedSubmit by remember { mutableStateOf(false) }
+    val nameError = "词库名称不能为空".takeIf { name.trim().isEmpty() }
     val urlError = validateHttpEndpointUrl(url, allowEmpty = false, httpsOnly = true)
     val shaError = validateOptionalSha256(sha256)
-    val canStart = !downloading && nameError == null && urlError == null && shaError == null
 
     WorkspaceDialogFrame(
         title = "下载离线词库附件",
@@ -1076,45 +1419,76 @@ private fun DownloadLexiconDialog(
         dismissOnClickOutside = !downloading,
         scrollableContent = true,
         confirmButton = {
-            Button(enabled = canStart, onClick = {
-                downloading = true
-                onDownload(url.trim(), name.trim(), sha256.trim()) { downloading = false }
+            Button(enabled = !downloading, onClick = {
+                attemptedSubmit = true
+                if (nameError == null && urlError == null && shaError == null) {
+                    downloading = true
+                    onDownload(url.trim(), name.trim(), sha256.trim()) { downloading = false }
+                }
             }) { Text(if (downloading) "下载中…" else "开始下载") }
         },
         dismissButton = { TextButton(enabled = !downloading, onClick = onDismiss) { Text("取消") } }
     ) {
-        com.example.globalminusone.ui.shared.GmoTextField(
-            value = name,
-            onValueChange = { name = it },
-            label = { Text("词库名称") },
-            isError = nameError != null,
-            supportingText = nameError?.let { err -> { Text(err, color = colors.destructive) } },
-            enabled = !downloading,
-            singleLine = true,
-            colors = colors,
-            modifier = Modifier.fillMaxWidth()
-        )
-        com.example.globalminusone.ui.shared.GmoTextField(
-            value = url,
-            onValueChange = { url = it },
-            label = { Text("下载地址 (https://...)") },
-            isError = url.isNotEmpty() && urlError != null,
-            supportingText = if (url.isNotEmpty()) urlError?.let { err -> { Text(err, color = colors.destructive) } } else null,
-            enabled = !downloading,
-            singleLine = true,
-            colors = colors,
-            modifier = Modifier.fillMaxWidth()
-        )
-        com.example.globalminusone.ui.shared.GmoTextField(
-            value = sha256,
-            onValueChange = { sha256 = it },
-            label = { Text("可选 SHA-256 校验值") },
-            isError = shaError != null,
-            supportingText = shaError?.let { err -> { Text(err, color = colors.destructive) } },
-            enabled = !downloading,
-            singleLine = true,
-            colors = colors,
-            modifier = Modifier.fillMaxWidth()
+        DownloadLexiconFields(
+            name = name,
+            onNameChange = { name = it },
+            nameError = nameError.takeIf { attemptedSubmit || name.isNotEmpty() },
+            url = url,
+            onUrlChange = { url = it },
+            urlError = urlError.takeIf { attemptedSubmit || url.isNotEmpty() },
+            sha256 = sha256,
+            onShaChange = { sha256 = it },
+            shaError = shaError,
+            enabled = !downloading
         )
     }
+}
+
+@Composable
+private fun DownloadLexiconFields(
+    name: String,
+    onNameChange: (String) -> Unit,
+    nameError: String?,
+    url: String,
+    onUrlChange: (String) -> Unit,
+    urlError: String?,
+    sha256: String,
+    onShaChange: (String) -> Unit,
+    shaError: String?,
+    enabled: Boolean
+) {
+    val colors = GmoTheme.colors
+    com.example.globalminusone.ui.shared.GmoTextField(
+        value = name,
+        onValueChange = onNameChange,
+        label = { Text("词库名称") },
+        isError = nameError != null,
+        supportingText = nameError?.let { err -> { Text(err, color = colors.destructive) } },
+        enabled = enabled,
+        singleLine = true,
+        colors = colors,
+        modifier = Modifier.fillMaxWidth()
+    )
+    com.example.globalminusone.ui.shared.GmoTextField(
+        value = url,
+        onValueChange = onUrlChange,
+        label = { Text("下载地址 (https://...)") },
+        isError = urlError != null,
+        supportingText = urlError?.let { err -> { Text(err, color = colors.destructive) } },
+        enabled = enabled,
+        singleLine = true,
+        colors = colors,
+        modifier = Modifier.fillMaxWidth()
+    )
+    com.example.globalminusone.ui.shared.GmoTextField(
+        value = sha256,
+        onValueChange = onShaChange,
+        label = { Text("可选 SHA-256 校验值") },
+        isError = shaError != null,
+        supportingText = shaError?.let { err -> { Text(err, color = colors.destructive) } },
+        enabled = enabled,
+        singleLine = true,
+        colors = colors,
+        modifier = Modifier.fillMaxWidth()
+    )
 }

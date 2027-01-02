@@ -13,9 +13,12 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -43,13 +46,17 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.constrainHeight
+import androidx.compose.ui.unit.constrainWidth
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import com.example.globalminusone.browser.IndependentBrowserSession
 import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.core.back.OverlayBackRegistry
@@ -174,6 +181,8 @@ internal fun MinusOneOverlayContainer(
     onFloatingWorkspaceInputMode: (Boolean) -> Unit = {},
     openSessionToken: Int = 0,
     triggerZoneRequestToken: Int = 0,
+    triggerZoneTargetSpotId: String? = null,
+    onConsumeTriggerZoneRequest: (Int) -> Unit = {},
     activeAnchor: PanelAnchor = PanelAnchor.fromTriggerSide(activeSide),
     activeSession: ActivePanelSession = ActivePanelSession(anchor = activeAnchor),
     onDragCloseProgress: (Float) -> Unit = {},
@@ -207,7 +216,14 @@ internal fun MinusOneOverlayContainer(
     val activeSubPanel = remember(subPanelNav.stack, structure.subPanels) {
         subPanelNav.activeSubPanel(structure.subPanels)
     }
+    val standaloneToolClose = remember { StandaloneToolCloseCoordinator() }
+    standaloneToolClose.activeKind = activeSubPanel?.kind?.takeIf { it != SubPanelKind.CARDS }
     val activeScopeId = activeSubPanel?.id ?: ""
+    val requestGuardedExitSubPanel: () -> Unit = {
+        if (subPanelNav.canPop()) {
+            standaloneToolClose.requestCloseActive { subPanelNav.pop(activeScopeId) }
+        }
+    }
     val visibleTrueIndices = remember(structure.pages, activeScopeId) {
         structure.pages.indices.filter { structure.pages[it].subPanelId == activeScopeId }
     }
@@ -262,13 +278,6 @@ internal fun MinusOneOverlayContainer(
         showAiAgent = showAiAgent,
         onFloatingWorkspaceInputMode = onFloatingWorkspaceInputMode
     )
-    LaunchedEffect(triggerZoneRequestToken, layoutLocked) {
-        if (triggerZoneRequestToken > 0 && !layoutLocked) {
-            session.panelGeometryExpanded = false
-            session.previewPanelTheme = null
-            session.triggerZoneExpanded = true
-        }
-    }
     val configurationRestoreGeneration by repository.configurationRestoreGeneration.collectAsState()
     // Synchronously invalidate stale viewport memories before pager/child pages compose on restore.
     session.pageViewports.syncRestoreGeneration(configurationRestoreGeneration)
@@ -333,8 +342,53 @@ internal fun MinusOneOverlayContainer(
     PanelIconPrewarmEffect(repository, structure.pages, structure.appAppearanceOverrides)
 
     val allowLayoutEdit = remember(context, repository) { { checkLayoutEditAllowed(context, repository) } }
+    val commitPanelGeometry = remember(context, repository, session, activeSubPanel, activeSession) {
+        { edited: ThemeConfig, isPhoneLandscape: Boolean ->
+            val ok = commitPanelGeometryUpdate(repository, activeSubPanel?.id, edited, isPhoneLandscape, activeSession)
+            if (ok) {
+                session.previewPanelTheme = null
+            } else {
+                Toast.makeText(context, "保存面板尺寸与位置失败，请检查布局锁定后重试", Toast.LENGTH_SHORT).show()
+            }
+            ok
+        }
+    }
+    val configurationForBack = LocalConfiguration.current
+    val isPhoneLandscapeNow = configurationForBack.screenWidthDp > configurationForBack.screenHeightDp &&
+        configurationForBack.smallestScreenWidthDp < 600
+    val latestTriggerZoneTargetSpotId by rememberUpdatedState(triggerZoneTargetSpotId)
+    val latestConsumeTriggerZoneRequest by rememberUpdatedState(onConsumeTriggerZoneRequest)
+    LaunchedEffect(isPanelOpen, isEditMode, layoutLocked, triggerZoneRequestToken) {
+        if (triggerZoneRequestToken <= 0) return@LaunchedEffect
+        if (layoutLocked) {
+            latestConsumeTriggerZoneRequest(triggerZoneRequestToken)
+            return@LaunchedEffect
+        }
+        if (!isPanelOpen || !isEditMode) return@LaunchedEffect
+        val targetSpot = latestTriggerZoneTargetSpotId
+        latestConsumeTriggerZoneRequest(triggerZoneRequestToken)
+        session.openTriggerZoneOverlay(
+            targetSpotId = targetSpot,
+            allowLayoutEdit = allowLayoutEdit,
+            onCommitPreview = { preview -> commitPanelGeometry(preview, isPhoneLandscapeNow) }
+        )
+    }
     val editorBack by rememberUpdatedState<() -> Boolean>({
-        session.handleEditorBack(repository, subPanelNav, activeScopeId)
+        session.handleEditorBack(
+            repository = repository,
+            subPanelNav = subPanelNav,
+            activeScopeId = activeScopeId,
+            allowLayoutEdit = allowLayoutEdit,
+            onCommitPreview = { preview -> commitPanelGeometry(preview, isPhoneLandscapeNow) },
+            onRequestExitSubPanel = {
+                if (subPanelNav.canPop()) {
+                    standaloneToolClose.requestCloseActive { subPanelNav.pop(activeScopeId) }
+                    true
+                } else {
+                    false
+                }
+            }
+        )
     })
     PanelBackEffect(
         priority = OverlayBackRegistry.PRIORITY_EDITOR,
@@ -436,12 +490,6 @@ internal fun MinusOneOverlayContainer(
             Unit
         }
     }
-    val commitPanelGeometry = remember(repository, session, activeSubPanel, activeSession) {
-        { edited: ThemeConfig, isPhoneLandscape: Boolean ->
-            commitPanelGeometryUpdate(repository, activeSubPanel?.id, edited, isPhoneLandscape, activeSession)
-            session.previewPanelTheme = null
-        }
-    }
 
     val panelDensity = LocalDensity.current
     val floatingWindowOpen = session.showFileBrowser || session.showBrowser || showAiAgent
@@ -482,8 +530,13 @@ internal fun MinusOneOverlayContainer(
                 modifier = Modifier
                     .fillMaxSize()
                     .cardLongPressToEdit("panel-background", !layoutLocked, ignoreOwnedGesture = true) {
-                        if (isEditMode) session.showThemeAppearance = true
-                        else if (allowLayoutEdit()) repository.setEditMode(true)
+                        if (isEditMode) {
+                            session.openGlobalAppearanceModal(
+                                repository.state.value.pages.getOrNull(latestCurrentTruePage())?.id
+                            )
+                        } else if (allowLayoutEdit() && !repository.setEditMode(true)) {
+                            Toast.makeText(context, "进入编辑模式失败，请检查布局锁定后重试", Toast.LENGTH_SHORT).show()
+                        }
                     }
                     .drawBehind {
                         val p = latestOpenProgress().coerceIn(0f, 1f)
@@ -497,7 +550,9 @@ internal fun MinusOneOverlayContainer(
                             floatingWindowOpen = floatingWindowOpen,
                             layoutLocked = layoutLocked,
                             isEditMode = isEditMode,
-                            onRequestClose = onRequestClose
+                            allowLayoutEdit = allowLayoutEdit,
+                            onRequestClose = { standaloneToolClose.requestCloseActive(onRequestClose) },
+                            onCommitPreview = { preview -> commitPanelGeometry(preview, isPhoneLandscapeNow) }
                         )
                     }
             )
@@ -537,11 +592,11 @@ internal fun MinusOneOverlayContainer(
                         val (slideX, slideY) = resolvePanelSlideTranslation(
                             activeAnchor, p, geometry, screenWidthPx, screenHeightPx
                         )
-                        val resolvedAlpha = when {
-                            session.isAdjustingBrightness -> 0.25f
-                            session.triggerZoneExpanded -> 0.42f
-                            else -> p
-                        }
+                        val resolvedAlpha = resolvePanelContainerAlpha(
+                            openProgress = p,
+                            isAdjustingBrightness = session.isAdjustingBrightness,
+                            triggerZoneExpanded = session.triggerZoneExpanded
+                        )
                         applyPanelWithSubPanelPortal(
                             baseTranslationX = slideX,
                             baseTranslationY = slideY,
@@ -570,96 +625,107 @@ internal fun MinusOneOverlayContainer(
             ) {
                 val animMs = themeConfig.resolvedModalMenuMs()
                 val applyTopStatusPad = !themeConfig.coverStatusBar && (activeAnchor != PanelAnchor.BOTTOM || geometry.y <= 1f)
+                val panelBottomGapPx = (screenHeightPx - (geometry.y + geometry.height)).coerceAtLeast(0f)
+                val imeInsets = WindowInsets.ime
+                val navBarInsets = WindowInsets.navigationBars
+                val chromeAlphaState = animateFloatAsState(
+                    targetValue = if (isEditMode) 0f else 1f,
+                    animationSpec = MotionTokens.chromeFadeSpec(animMs),
+                    label = "panel-chrome-alpha"
+                )
                 Column(
                     modifier = Modifier.fillMaxSize()
                         .then(if (applyTopStatusPad) Modifier.statusBarsPadding() else Modifier)
                         .navigationBarsPadding()
+                        .panelExtraImeBottomPadding(panelBottomGapPx, imeInsets, navBarInsets)
                 ) {
-                    if (activeAnchor == PanelAnchor.BOTTOM) {
-                        val bottomSlideDistancePx = resolveBottomSlideDistancePx(geometry, screenHeightPx)
-                        BottomDrawerDragHandle(
-                            palette, !isEditMode && !floatingWindowOpen, bottomSlideDistancePx,
-                            onDragCloseProgress, onSettleDragClose
-                        )
-                    }
-                    val chromeAlphaState = animateFloatAsState(
-                        targetValue = if (isEditMode) 0f else 1f,
-                        animationSpec = MotionTokens.chromeFadeSpec(animMs),
-                        label = "panel-chrome-alpha"
-                    )
-                    val headerSubPanel = activeSubPanel.takeUnless { subPanelNav.isAtSessionRoot() }
-                    if (headerSubPanel != null && !isEditMode) {
-                        val headerTokens = currentPanelOverlayTokens(palette)
-                        val headerBorder = if (headerTokens.isDark) null else BorderStroke(0.5.dp, headerTokens.cardBorder)
-                        Row(
-                            modifier = Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 10.dp)
-                                .graphicsLayer { alpha = chromeAlphaState.value },
-                            horizontalArrangement = if (isRightSide) Arrangement.Start else Arrangement.End,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = headerTokens.elevatedSurface.copy(alpha = 0.92f),
-                                border = headerBorder
-                            ) {
-                                SubPanelHeaderPill(
-                                    subPanel = headerSubPanel,
-                                    isEditMode = false,
-                                    pillDivider = headerTokens.divider,
-                                    palette = palette,
-                                    onExitSubPanel = { subPanelNav.pop(activeScopeId) },
-                                    onOpenSettings = {
-                                        if (allowLayoutEdit()) subPanelNav.openSubPanelEditor(headerSubPanel.id)
-                                    }
+                    Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (activeAnchor == PanelAnchor.BOTTOM) {
+                                val bottomSlideDistancePx = resolveBottomSlideDistancePx(geometry, screenHeightPx)
+                                BottomDrawerDragHandle(
+                                    palette, !isEditMode && !floatingWindowOpen, bottomSlideDistancePx,
+                                    onDragCloseProgress, onSettleDragClose
                                 )
                             }
-                        }
-                    } else {
-                        Spacer(Modifier.height(6.dp))
-                    }
-
-                    Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                        if (activeSubPanel != null && activeSubPanel.kind != SubPanelKind.CARDS) {
-                            StandaloneToolSubPanel(
-                                kind = activeSubPanel.kind,
-                                repository = repository,
-                                browserSession = browserSession,
-                                isPanelOpen = isPanelOpen,
-                                onHostInputAllow = onBrowserHostInputAllowed,
-                                onPopOutFloating = {
-                                    val targetKind = activeSubPanel.kind
-                                    subPanelNav.pop(activeScopeId)
-                                    when (targetKind) {
-                                        SubPanelKind.BROWSER -> session.openBrowser()
-                                        SubPanelKind.FILE_MANAGER -> session.openFileBrowser()
-                                        else -> Unit
+                            val headerSubPanel = activeSubPanel.takeUnless { subPanelNav.isAtSessionRoot() }
+                            if (headerSubPanel != null && !isEditMode) {
+                                val headerTokens = currentPanelOverlayTokens(palette)
+                                val headerBorder = if (headerTokens.isDark) null else BorderStroke(0.5.dp, headerTokens.cardBorder)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().height(44.dp).padding(horizontal = 10.dp)
+                                        .graphicsLayer { alpha = chromeAlphaState.value },
+                                    horizontalArrangement = if (isRightSide) Arrangement.Start else Arrangement.End,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = headerTokens.elevatedSurface.copy(alpha = 0.92f),
+                                        border = headerBorder
+                                    ) {
+                                        SubPanelHeaderPill(
+                                            subPanel = headerSubPanel,
+                                            isEditMode = false,
+                                            pillDivider = headerTokens.divider,
+                                            palette = palette,
+                                            onExitSubPanel = requestGuardedExitSubPanel,
+                                            onOpenSettings = {
+                                                if (allowLayoutEdit()) subPanelNav.openSubPanelEditor(headerSubPanel.id)
+                                            }
+                                        )
                                     }
-                                },
-                                onExitSubPanel = { subPanelNav.pop(activeScopeId) },
-                                onRequestClose = closePanelForExternalApp
-                            )
-                        } else {
-                            PanelPagerHost(
-                                repository = repository,
-                                systemController = systemController,
-                                widgetHostManager = widgetHostManager,
-                                pagerState = pagerState,
-                                pages = structure.pages,
-                                visibleTrueIndices = visibleTrueIndices,
-                                visiblePageIds = visiblePageIds,
-                                restoreGeneration = configurationRestoreGeneration,
-                                themeConfig = themeConfig,
-                                session = session,
-                                gestureOwnership = gestureOwnership,
-                                onBrightnessAdjusting = onBrightnessAdjusting,
-                                onRequestClose = closePanelForExternalApp,
-                                onOpenMainApp = openMainAppStable,
-                                onOpenEditDialog = onOpenEditDialog,
-                                onOpenBottomNineKeyBar = onOpenBottomNineKeyBar,
-                                onOpenAddComponent = onOpenAddComponent,
-                                onAddAboveComponentTop = onAddAboveComponentTop,
-                                onOpenAddAtGridCell = onOpenAddAtGridCell
-                            )
+                                }
+                            } else {
+                                Spacer(Modifier.height(6.dp))
+                            }
+
+                            Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                                if (activeSubPanel != null && activeSubPanel.kind != SubPanelKind.CARDS) {
+                                    StandaloneToolSubPanel(
+                                        kind = activeSubPanel.kind,
+                                        repository = repository,
+                                        browserSession = browserSession,
+                                        isPanelOpen = isPanelOpen,
+                                        onHostInputAllow = onBrowserHostInputAllowed,
+                                        onPopOutFloating = {
+                                            val targetKind = activeSubPanel.kind
+                                            subPanelNav.pop(activeScopeId)
+                                            when (targetKind) {
+                                                SubPanelKind.BROWSER -> session.openBrowser()
+                                                SubPanelKind.FILE_MANAGER -> session.openFileBrowser()
+                                                else -> Unit
+                                            }
+                                        },
+                                        onExitSubPanel = { subPanelNav.pop(activeScopeId) },
+                                        onRequestClose = closePanelForExternalApp,
+                                        closeCoordinator = standaloneToolClose
+                                    )
+                                } else {
+                                    PanelPagerHost(
+                                        repository = repository,
+                                        systemController = systemController,
+                                        widgetHostManager = widgetHostManager,
+                                        pagerState = pagerState,
+                                        pages = structure.pages,
+                                        visibleTrueIndices = visibleTrueIndices,
+                                        visiblePageIds = visiblePageIds,
+                                        restoreGeneration = configurationRestoreGeneration,
+                                        themeConfig = themeConfig,
+                                        session = session,
+                                        floatingWindowOpen = floatingWindowOpen,
+                                        editingSubPanelId = subPanelNav.editingSubPanelId,
+                                        gestureOwnership = gestureOwnership,
+                                        onBrightnessAdjusting = onBrightnessAdjusting,
+                                        onRequestClose = closePanelForExternalApp,
+                                        onOpenMainApp = openMainAppStable,
+                                        onOpenEditDialog = onOpenEditDialog,
+                                        onOpenBottomNineKeyBar = onOpenBottomNineKeyBar,
+                                        onOpenAddComponent = onOpenAddComponent,
+                                        onAddAboveComponentTop = onAddAboveComponentTop,
+                                        onOpenAddAtGridCell = onOpenAddAtGridCell
+                                    )
+                                }
+                            }
                         }
                         if (session.showQuickToolsPopup && !isEditMode) {
                             Box(
@@ -688,8 +754,11 @@ internal fun MinusOneOverlayContainer(
                             onEnterEditMode = {
                                 session.showQuickToolsPopup = false
                                 if (allowLayoutEdit()) {
-                                    repository.setEditMode(true)
-                                    Toast.makeText(context, "已进入编辑模式，长按卡片拖动", Toast.LENGTH_SHORT).show()
+                                    if (repository.setEditMode(true)) {
+                                        Toast.makeText(context, "已进入编辑模式，长按卡片拖动", Toast.LENGTH_SHORT).show()
+                                    } else {
+                                        Toast.makeText(context, "进入编辑模式失败，请检查布局锁定后重试", Toast.LENGTH_SHORT).show()
+                                    }
                                 }
                             },
                             onOpenAiAgent = {
@@ -764,7 +833,8 @@ internal fun MinusOneOverlayContainer(
                     allowLayoutEdit = allowLayoutEdit,
                     onCommitPanelGeometry = commitPanelGeometry,
                     onNavigatePage = ::navigatePage,
-                    onOpenAddComponent = onOpenAddComponent
+                    onOpenAddComponent = onOpenAddComponent,
+                    onRequestExitSubPanel = requestGuardedExitSubPanel
                 )
             }
 
@@ -799,6 +869,76 @@ internal fun MinusOneOverlayContainer(
     }
 }
 
+internal fun resolvePanelContainerAlpha(
+    openProgress: Float,
+    isAdjustingBrightness: Boolean,
+    triggerZoneExpanded: Boolean
+): Float {
+    val p = if (openProgress.isFinite()) openProgress.coerceIn(0f, 1f) else 0f
+    val modeScale = when {
+        isAdjustingBrightness -> 0.25f
+        triggerZoneExpanded -> 0.42f
+        else -> 1f
+    }
+    return (p * modeScale).coerceIn(0f, 1f)
+}
+
+internal fun resolvePanelExtraImeBottomPx(
+    imeBottomPx: Int,
+    navBarBottomPx: Int,
+    panelBottomGapPx: Float
+): Float {
+    val safeGap = if (panelBottomGapPx.isFinite()) panelBottomGapPx.coerceAtLeast(0f) else 0f
+    return (imeBottomPx.coerceAtLeast(0).toFloat() - safeGap - navBarBottomPx.coerceAtLeast(0).toFloat())
+        .coerceAtLeast(0f)
+}
+
+internal fun computePanelExtraImeBottomPx(
+    imeBottomPx: Int,
+    navBarBottomPx: Int,
+    panelBottomGapPx: Float,
+    maxAvailableHeightPx: Int? = null
+): Int {
+    val raw = resolvePanelExtraImeBottomPx(
+        imeBottomPx = imeBottomPx,
+        navBarBottomPx = navBarBottomPx,
+        panelBottomGapPx = panelBottomGapPx
+    ).roundToInt().coerceAtLeast(0)
+    return if (maxAvailableHeightPx != null) raw.coerceAtMost(maxAvailableHeightPx.coerceAtLeast(0)) else raw
+}
+
+private fun Modifier.panelExtraImeBottomPadding(
+    panelBottomGapPx: Float,
+    imeInsets: WindowInsets,
+    navBarInsets: WindowInsets
+): Modifier = layout { measurable, constraints ->
+    val extraBottomPx = computePanelExtraImeBottomPx(
+        imeBottomPx = imeInsets.getBottom(this),
+        navBarBottomPx = navBarInsets.getBottom(this),
+        panelBottomGapPx = panelBottomGapPx,
+        maxAvailableHeightPx = if (constraints.hasBoundedHeight) constraints.maxHeight else null
+    )
+    val placeable = measurable.measure(constraints.offset(vertical = -extraBottomPx))
+    val width = constraints.constrainWidth(placeable.width)
+    val height = constraints.constrainHeight(placeable.height + extraBottomPx)
+    layout(width, height) {
+        placeable.placeRelative(0, 0)
+    }
+}
+
+internal fun resolvePanelPagerUserScrollEnabled(
+    pageCount: Int,
+    floatingWindowOpen: Boolean,
+    editingSubPanelId: String?,
+    session: PanelSessionUiState
+): Boolean = pageCount > 1 &&
+    !floatingWindowOpen &&
+    !session.panelGeometryExpanded &&
+    !session.triggerZoneExpanded &&
+    !session.hasOpenBlockingOverlay(editingSubPanelId) &&
+    session.modalHost.entry == null &&
+    !session.overlayPortal.hasEntries
+
 /**
  * Isolated pager host so reading [PanelGestureOwnership.exclusiveHorizontalActive],
  * `cardDragTrashState.isDragging`, modal/portal flags, and [PanelPageLayoutState]
@@ -816,6 +956,8 @@ private fun PanelPagerHost(
     restoreGeneration: Long,
     themeConfig: ThemeConfig,
     session: PanelSessionUiState,
+    floatingWindowOpen: Boolean,
+    editingSubPanelId: String?,
     gestureOwnership: PanelGestureOwnership,
     onBrightnessAdjusting: (Boolean) -> Unit,
     onRequestClose: () -> Unit,
@@ -830,12 +972,12 @@ private fun PanelPagerHost(
     val pageCount = visiblePageIds.size.coerceAtLeast(1)
     // Keep Modifier.scrollable mounted across transient child gesture ownership/trash states
     // so touching a slider or horizontal card never tears down and restarts the pager pointer node.
-    val pagerUserScrollEnabled = pageCount > 1 &&
-        !session.showQuickToolsPopup &&
-        !session.panelGeometryExpanded &&
-        !session.triggerZoneExpanded &&
-        session.modalHost.entry == null &&
-        !session.overlayPortal.hasEntries
+    val pagerUserScrollEnabled = resolvePanelPagerUserScrollEnabled(
+        pageCount = pageCount,
+        floatingWindowOpen = floatingWindowOpen,
+        editingSubPanelId = editingSubPanelId,
+        session = session
+    )
     fun canPagerScrollNow(): Boolean =
         pagerUserScrollEnabled &&
             !session.cardDragTrashState.isDragging &&
@@ -843,10 +985,11 @@ private fun PanelPagerHost(
 
     ResidentLoopPager(
         state = pagerState,
-        pageKey = { "$restoreGeneration:${visiblePageIds.getOrElse(it) { "empty" }}" },
+        pageKey = { "$restoreGeneration:${visiblePageIds.getOrElse(it) { "empty_$it" }}" },
         transition = themeConfig.pageTransition,
         pageSwitchMs = themeConfig.resolvedPageSwitchMs(),
         userScrollEnabled = pagerUserScrollEnabled,
+        pageCount = visibleTrueIndices.size.coerceAtLeast(1),
         canScrollNow = ::canPagerScrollNow,
         modifier = Modifier.fillMaxSize()
     ) { localPageIndex ->

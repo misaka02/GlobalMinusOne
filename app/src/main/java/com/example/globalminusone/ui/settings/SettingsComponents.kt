@@ -1,5 +1,8 @@
 package com.example.globalminusone.ui.settings
 
+import android.content.Context
+import android.os.SystemClock
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -21,8 +24,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -31,6 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.GestureAction
+import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.theme.GmoTypography
 import com.example.globalminusone.ui.AppIcons as Icons
@@ -201,6 +207,51 @@ internal class SliderDragThrottle(private val intervalMs: Long = 80L) {
     fun reset() {
         lastEmitMs = 0L
     }
+}
+
+internal fun resolveSettingsWriteFailureMessage(
+    persistenceError: String?,
+    layoutLocked: Boolean = false,
+    defaultMessage: String = "保存设置失败，请检查存储空间或重试"
+): String = when {
+    !persistenceError.isNullOrBlank() -> "保存失败：$persistenceError"
+    layoutLocked -> "当前布局已锁定，请先解锁后再修改"
+    else -> defaultMessage
+}
+
+internal class SettingsWriteFeedback(
+    private val context: Context,
+    private val repository: MinusOneRepository,
+    private val toastCooldownMs: Long = 1_500L
+) {
+    private var lastToastMs: Long = 0L
+
+    fun reportIfFailed(
+        saved: Boolean,
+        throttled: Boolean = false,
+        checkLayoutLocked: Boolean = false,
+        defaultMessage: String = "保存设置失败，请检查存储空间或重试"
+    ): Boolean {
+        if (saved) return true
+        val now = SystemClock.elapsedRealtime()
+        if (throttled && lastToastMs != 0L && now - lastToastMs < toastCooldownMs) return false
+        lastToastMs = now
+        val err = repository.persistenceError.value
+        if (err != null) repository.acknowledgePersistenceError()
+        val msg = resolveSettingsWriteFailureMessage(
+            persistenceError = err,
+            layoutLocked = checkLayoutLocked && repository.state.value.advancedConfig.layoutLocked,
+            defaultMessage = defaultMessage
+        )
+        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        return false
+    }
+}
+
+@Composable
+internal fun rememberSettingsWriteFeedback(repository: MinusOneRepository): SettingsWriteFeedback {
+    val context = LocalContext.current
+    return remember(context, repository) { SettingsWriteFeedback(context, repository) }
 }
 
 @NonRestartableComposable @Composable

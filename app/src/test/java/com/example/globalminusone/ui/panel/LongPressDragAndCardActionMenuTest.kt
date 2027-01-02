@@ -1,7 +1,7 @@
 package com.example.globalminusone.ui.panel
 
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEvent
@@ -15,9 +15,9 @@ import androidx.compose.ui.unit.IntSize
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.PageLayoutType
-import com.example.globalminusone.data.TriggerSide
+import com.example.globalminusone.ui.panel.cards.ActionSheetPlacementEdge
 import com.example.globalminusone.ui.panel.cards.buildCardOptionsSheetModel
-import com.example.globalminusone.ui.panel.cards.resolveActionSheetAlignment
+import com.example.globalminusone.ui.panel.cards.computeActionSheetPlacement
 import com.example.globalminusone.ui.panel.editor.detectStationaryDragGestures
 import com.example.globalminusone.ui.panel.gesture.PanelGestureOwnership
 import kotlinx.coroutines.CancellationException
@@ -227,15 +227,22 @@ class LongPressDragAndCardActionMenuTest {
     }
 
     @Test
-    fun `resolveActionSheetAlignment adapts vertical anchor near card on active trigger side`() {
-        assertEquals(Alignment.TopStart, resolveActionSheetAlignment(TriggerSide.LEFT, 0.15f))
-        assertEquals(Alignment.CenterStart, resolveActionSheetAlignment(TriggerSide.LEFT, 0.50f))
-        assertEquals(Alignment.BottomStart, resolveActionSheetAlignment(TriggerSide.LEFT, 0.85f))
-        assertEquals(Alignment.TopEnd, resolveActionSheetAlignment(TriggerSide.RIGHT, 0.20f))
-        assertEquals(Alignment.CenterEnd, resolveActionSheetAlignment(TriggerSide.RIGHT, 0.52f))
-        assertEquals(Alignment.BottomEnd, resolveActionSheetAlignment(TriggerSide.RIGHT, 0.80f))
-        assertEquals(Alignment.BottomEnd, resolveActionSheetAlignment(TriggerSide.RIGHT, null))
-        assertEquals(Alignment.BottomStart, resolveActionSheetAlignment(TriggerSide.LEFT, Float.NaN))
+    fun `computeActionSheetPlacement tracks top middle bottom anchors and centers invalid anchors`() {
+        val viewport = IntSize(1080, 2200)
+        val sheet = IntSize(280, 360)
+        val topAnchor = computeActionSheetPlacement(Rect(100f, 120f, 300f, 240f), sheet, viewport, marginPx = 20, gapPx = 12)
+        assertEquals(ActionSheetPlacementEdge.BELOW, topAnchor.edge)
+        assertEquals(252, topAnchor.offset.y)
+
+        val bottomAnchor = computeActionSheetPlacement(Rect(760f, 1960f, 980f, 2120f), sheet, viewport, marginPx = 20, gapPx = 12)
+        assertEquals(ActionSheetPlacementEdge.ABOVE, bottomAnchor.edge)
+        assertEquals(1960 - 12 - 360, bottomAnchor.offset.y)
+        assertTrue(bottomAnchor.offset.x > 600)
+
+        val nullFallback = computeActionSheetPlacement(null, sheet, viewport, marginPx = 20, gapPx = 12)
+        assertEquals(ActionSheetPlacementEdge.CENTER_FALLBACK, nullFallback.edge)
+        val nanFallback = computeActionSheetPlacement(Rect(Float.NaN, 100f, 200f, 200f), sheet, viewport, marginPx = 20, gapPx = 12)
+        assertEquals(ActionSheetPlacementEdge.CENTER_FALLBACK, nanFallback.edge)
     }
 
     @Test
@@ -261,7 +268,7 @@ class LongPressDragAndCardActionMenuTest {
             isEditMode = false,
             onEnterEdit = {},
             onTransfer = { linearTransfers += it },
-            onMoveLinearOrder = { linearMoves += it },
+            onMoveLinearOrder = { linearMoves += it; true },
             onRename = { renamed = true }
         )
         assertTrue(linearModel.segmentedGroups.isEmpty())

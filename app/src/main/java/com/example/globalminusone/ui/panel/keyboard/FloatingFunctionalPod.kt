@@ -273,6 +273,7 @@ internal fun FunctionalCardPopOutWrapper(
     val activeSide = LocalPanelActiveSide.current
     val ownerToken = remember { Any() }
     val anchorCoords = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    var anchorBounds by remember(item.id) { mutableStateOf(IntRect.Zero) }
 
     val podStyle = remember(item.intentUri) { parseFloatingPodStyle(item.intentUri) }
     val defaultCornerDp = if (showHeader) 16 else 20
@@ -293,7 +294,14 @@ internal fun FunctionalCardPopOutWrapper(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .onGloballyPositioned { coords -> anchorCoords[0] = coords }
+            .onGloballyPositioned { coords ->
+                anchorCoords[0] = coords
+                if (podOpen && coords.isAttached) {
+                    val r = coords.boundsInWindow()
+                    val rect = IntRect(r.left.roundToInt(), r.top.roundToInt(), r.right.roundToInt(), r.bottom.roundToInt())
+                    if (rect != anchorBounds) anchorBounds = rect
+                }
+            }
     ) {
         val explicitInline = item.intentUri.contains("mode=INLINE_CARD")
         val compactBySize = !explicitInline &&
@@ -351,6 +359,7 @@ internal fun FunctionalCardPopOutWrapper(
 
         LaunchedEffect(
             shouldPublish,
+            if (shouldPublish) anchorBounds else IntRect.Zero,
             activeSide,
             item.title,
             podStyle,

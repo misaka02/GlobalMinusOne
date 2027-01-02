@@ -13,8 +13,12 @@ import com.example.globalminusone.data.ThemeConfig
 import com.example.globalminusone.data.operations.applyGeometryToSubPanel
 import com.example.globalminusone.data.backup.BackupExportMode
 import com.example.globalminusone.data.backup.BackupImportSelection
+import com.example.globalminusone.data.backup.DecodedNativeBackup
 import com.example.globalminusone.data.backup.NativeBackupCodec
+import com.example.globalminusone.data.backup.NativeBackupPayload
 import com.example.globalminusone.data.backup.PageImportMode
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import com.example.globalminusone.data.backup.analyzeBackupCompatibility
 import com.example.globalminusone.data.backup.mergeSelectedBackupState
 import com.example.globalminusone.data.backup.scopeStateForExport
@@ -56,6 +60,17 @@ class VolumeCoalescerTriggerAlphaAndPanelScopeTest {
     fun edgeTriggerAlphaIsStrictlyZeroWhenTouchVisibleIsFalse() {
         assertEquals(
             0f,
+            resolveEdgeTriggerAlpha(
+                touchVisible = false,
+                touchAlpha = 0.85f,
+                isTouched = true,
+                isSecondSlideHighlighted = false
+            ),
+            0.0001f
+        )
+        // Armed second-slide highlight stays visible even for invisible zones so users can see the armed window.
+        assertEquals(
+            0.85f,
             resolveEdgeTriggerAlpha(
                 touchVisible = false,
                 touchAlpha = 0.85f,
@@ -165,6 +180,12 @@ class VolumeCoalescerTriggerAlphaAndPanelScopeTest {
         assertEquals(listOf(subA.id), stack.stack)
         assertTrue(stack.pop().currentId == null)
 
+        // Depth cap: pushing more than MAX_SUB_PANEL_DEPTH distinct valid sub-panels keeps stack bounded.
+        val deepValidIds = (1..(SubPanelNavStack.MAX_SUB_PANEL_DEPTH + 3)).map { "sp-$it" }.toSet()
+        var deepStack = SubPanelNavStack()
+        deepValidIds.forEach { id -> deepStack = deepStack.push(id, deepValidIds) }
+        assertEquals(SubPanelNavStack.MAX_SUB_PANEL_DEPTH, deepStack.depth)
+
         // Geometry inheritance vs override.
         val mainTheme = ThemeConfig(panelWidthPercent = 72, panelHeightPercent = 96, isDarkMode = false, followSystemDark = true)
         assertEquals(72, resolveSubPanelTheme(mainTheme, subA).panelWidthPercent)
@@ -178,8 +199,15 @@ class VolumeCoalescerTriggerAlphaAndPanelScopeTest {
         assertFalse(resolvedDetached.followSystemDark)
         assertTrue(repo.updateSubPanel(subA.id) { detached })
 
-        // State validation accepts sub-panels, SUB_PANEL_ENTRY cards, and row configs.
-        NativeBackupCodec.validateState(repo.state.value)
+        // Real backup write + read round-trip preserves sub-panels, owned pages, and SUB_PANEL_ENTRY links.
+        val backupBytes = ByteArrayOutputStream()
+        NativeBackupCodec.write(backupBytes, DecodedNativeBackup(NativeBackupPayload(state = repo.state.value), emptyMap()))
+        val restored = NativeBackupCodec.read(ByteArrayInputStream(backupBytes.toByteArray())).payload.state
+        NativeBackupCodec.validateState(restored)
+        assertEquals(repo.state.value.subPanels.map { it.id }, restored.subPanels.map { it.id })
+        assertEquals(repo.state.value.pages.map { it.id }, restored.pages.map { it.id })
+        assertTrue(restored.pages.flatMap { it.components }.any { it.type == ComponentType.SUB_PANEL_ENTRY && it.subPanelId == subA.id })
+        assertEquals(52, restored.subPanels.first { it.id == subA.id }.panelWidthPercent)
 
         // Deleting subA clears both its pages and SUB_PANEL_ENTRY links on remaining pages.
         assertTrue(repo.deleteSubPanel(subA.id))

@@ -5,6 +5,8 @@ import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -253,18 +255,6 @@ internal fun AiModelPoolEditorBody(
     val scope = rememberCoroutineScope()
     val pool by AiModelPoolStore.config.collectAsState()
     AiModelPoolStore.rememberFallbackSaConfig(fallbackSaConfig)
-    LaunchedEffect(context, fallbackSaConfig) {
-        runCatchingCancellable {
-            withContext(Dispatchers.IO) { AiModelPoolStore.ensureLoaded(context, fallbackSaConfig) }
-        }.onFailure { err ->
-            AppRuntimeLogStore.warn(
-                RuntimeLogCategory.AI_AGENT,
-                "AI_MODEL_POOL_LOAD_FAIL",
-                err.message.orEmpty().take(120)
-            )
-        }
-    }
-
     val initialDraft = remember(targetSlot) {
         AiProfileDraft(supportsVision = targetSlot == AiUsageSlot.VISION_OCR)
     }
@@ -273,7 +263,17 @@ internal fun AiModelPoolEditorBody(
     var busy by remember { mutableStateOf(false) }
     var statusBanner by remember { mutableStateOf("") }
     var pendingDeleteProfile by remember { mutableStateOf<AiProviderProfile?>(null) }
-    var pendingDraftSwitch by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingDraftSwitch by remember { mutableStateOf<PendingAiPoolDraftSwitch?>(null) }
+    val latestTargetSlot by rememberUpdatedState(targetSlot)
+    LaunchedEffect(context, fallbackSaConfig) {
+        runCatchingCancellable {
+            withContext(Dispatchers.IO) { AiModelPoolStore.ensureLoaded(context, fallbackSaConfig) }
+        }.onFailure { err ->
+            val detail = err.message.orEmpty().ifBlank { err.javaClass.simpleName }
+            AppRuntimeLogStore.warn(RuntimeLogCategory.AI_AGENT, "AI_MODEL_POOL_LOAD_FAIL", detail.take(120))
+            statusBanner = "加载模型池配置失败：$detail"
+        }
+    }
     val isDirty = isAiProfileDraftDirty(draft, baselineDraft)
     val latestOnDirtyStateChange by rememberUpdatedState(onDirtyStateChange)
     val latestOnBusyStateChange by rememberUpdatedState(onBusyStateChange)
@@ -305,11 +305,18 @@ internal fun AiModelPoolEditorBody(
             busy = busy,
             onDraftChange = { draft = it },
             onBaselineChange = { baselineDraft = it },
-            onRequestDraftSwitch = { applySwitch ->
-                dispatchDraftSwitch(busy, isDirty, applySwitch) { pendingDraftSwitch = it }
+            onRequestDraftSwitch = { switchingToNewOrPreset, applySwitch ->
+                dispatchDraftSwitch(
+                    busy = busy,
+                    draft = draft,
+                    baseline = baselineDraft,
+                    switchingToNewOrPreset = switchingToNewOrPreset,
+                    applySwitch = applySwitch
+                ) { pendingDraftSwitch = it }
             },
             onRequestDelete = { pendingDeleteProfile = it },
             onStatus = { statusBanner = it },
+            isSlotCurrent = { captured -> latestTargetSlot == captured },
             modifier = Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 400.dp),
             runAsync = runAsync
         )
@@ -321,13 +328,16 @@ internal fun AiModelPoolEditorBody(
         onClearDraftSwitch = { pendingDraftSwitch = null },
         onClearDelete = { pendingDeleteProfile = null },
         onConfirmDelete = { target ->
+            val opSlot = targetSlot
             runAsync {
                 val (deleted, nextDraft, nextBaseline) = deleteProfileAndReconcileDraft(
-                    context, target, draft, baselineDraft, targetSlot
+                    context, target, draft, baselineDraft, opSlot
                 )
                 if (deleted) {
-                    draft = nextDraft
-                    baselineDraft = nextBaseline
+                    if (latestTargetSlot == opSlot) {
+                        draft = nextDraft
+                        baselineDraft = nextBaseline
+                    }
                     statusBanner = "已删除：${target.name}"
                 } else {
                     statusBanner = "删除失败：未能保存配置，请重试"
@@ -340,14 +350,44 @@ internal fun AiModelPoolEditorBody(
     }
 }
 
+internal enum class AiPoolDraftSwitchConfirmKind {
+    NONE,
+    UNSAVED_DRAFT,
+    EXIT_EXISTING_PROFILE_FOR_PRESET
+}
+
+internal fun resolveAiPoolDraftSwitchConfirmKind(
+    draft: AiProfileDraft,
+    baseline: AiProfileDraft,
+    switchingToNewOrPreset: Boolean
+): AiPoolDraftSwitchConfirmKind = when {
+    isAiProfileDraftDirty(draft, baseline) -> AiPoolDraftSwitchConfirmKind.UNSAVED_DRAFT
+    switchingToNewOrPreset && draft.editingId.isNotBlank() -> AiPoolDraftSwitchConfirmKind.EXIT_EXISTING_PROFILE_FOR_PRESET
+    else -> AiPoolDraftSwitchConfirmKind.NONE
+}
+
+private data class PendingAiPoolDraftSwitch(
+    val kind: AiPoolDraftSwitchConfirmKind,
+    val editingProfileName: String,
+    val applySwitch: () -> Unit
+)
+
 private fun dispatchDraftSwitch(
     busy: Boolean,
-    isDirty: Boolean,
+    draft: AiProfileDraft,
+    baseline: AiProfileDraft,
+    switchingToNewOrPreset: Boolean,
     applySwitch: () -> Unit,
-    onPendingSwitch: (() -> Unit) -> Unit
+    onPendingSwitch: (PendingAiPoolDraftSwitch) -> Unit
 ) {
     if (busy) return
-    if (isDirty) onPendingSwitch(applySwitch) else applySwitch()
+    when (val kind = resolveAiPoolDraftSwitchConfirmKind(draft, baseline, switchingToNewOrPreset)) {
+        AiPoolDraftSwitchConfirmKind.NONE -> applySwitch()
+        AiPoolDraftSwitchConfirmKind.UNSAVED_DRAFT,
+        AiPoolDraftSwitchConfirmKind.EXIT_EXISTING_PROFILE_FOR_PRESET -> onPendingSwitch(
+            PendingAiPoolDraftSwitch(kind, draft.name.trim().ifBlank { "已有接口" }, applySwitch)
+        )
+    }
 }
 
 private suspend fun deleteProfileAndReconcileDraft(
@@ -407,25 +447,36 @@ private fun launchAiPoolAsyncOp(
 }
 
 private fun resolveAiPoolEditorConfirm(
-    pendingDraftSwitch: (() -> Unit)?,
+    pendingDraftSwitch: PendingAiPoolDraftSwitch?,
     pendingDeleteProfile: AiProviderProfile?,
     onClearDraftSwitch: () -> Unit,
     onClearDelete: () -> Unit,
     onConfirmDelete: (AiProviderProfile) -> Unit
 ): Pair<GmoConfirmSpec, () -> Unit>? = when {
-    pendingDraftSwitch != null -> GmoConfirmSpec(
-        title = "放弃当前未保存的接口草稿？",
-        message = "切换编辑目标或新建接口将覆盖当前尚未保存的草稿输入。",
-        confirmLabel = "放弃并切换",
-        cancelLabel = "继续编辑",
-        destructive = true,
-        onConfirm = pendingDraftSwitch
-    ) to onClearDraftSwitch
+    pendingDraftSwitch != null -> when (pendingDraftSwitch.kind) {
+        AiPoolDraftSwitchConfirmKind.EXIT_EXISTING_PROFILE_FOR_PRESET -> GmoConfirmSpec(
+            title = "切换为新建预设接口？",
+            message = "当前正在编辑已保存接口「${pendingDraftSwitch.editingProfileName}」。套用预设将退出当前编辑，改为新建空密钥接口（不会删除原接口），确定继续吗？",
+            confirmLabel = "切换并新建",
+            cancelLabel = "继续编辑",
+            destructive = false,
+            onConfirm = pendingDraftSwitch.applySwitch
+        ) to onClearDraftSwitch
+        else -> GmoConfirmSpec(
+            title = "放弃当前未保存的接口草稿？",
+            message = "切换编辑目标或套用预设将覆盖当前尚未保存的草稿输入。",
+            confirmLabel = "放弃并切换",
+            cancelLabel = "继续编辑",
+            destructive = true,
+            onConfirm = pendingDraftSwitch.applySwitch
+        ) to onClearDraftSwitch
+    }
     pendingDeleteProfile != null -> GmoConfirmSpec(
         title = "删除已保存的 AI 接口？",
         message = "确定要删除接口「${pendingDeleteProfile.name}」及其保存的密钥吗？删除后无法恢复。",
         confirmLabel = "确认删除",
         destructive = true,
+        instanceKey = pendingDeleteProfile.id,
         onConfirm = { onConfirmDelete(pendingDeleteProfile) }
     ) to onClearDelete
     else -> null
@@ -441,9 +492,10 @@ private fun AiModelPoolEditorList(
     busy: Boolean,
     onDraftChange: (AiProfileDraft) -> Unit,
     onBaselineChange: (AiProfileDraft) -> Unit,
-    onRequestDraftSwitch: (() -> Unit) -> Unit,
+    onRequestDraftSwitch: (switchingToNewOrPreset: Boolean, applySwitch: () -> Unit) -> Unit,
     onRequestDelete: (AiProviderProfile) -> Unit,
     onStatus: (String) -> Unit,
+    isSlotCurrent: (AiUsageSlot) -> Boolean,
     modifier: Modifier = Modifier,
     runAsync: (suspend () -> Unit) -> Unit
 ) {
@@ -454,7 +506,7 @@ private fun AiModelPoolEditorList(
                 activeId = resolvePoolActiveProfileId(pool, targetSlot),
                 busy = busy,
                 onEdit = { p ->
-                    onRequestDraftSwitch {
+                    onRequestDraftSwitch(false) {
                         val loaded = profileToDraft(p)
                         onDraftChange(loaded)
                         onBaselineChange(loaded)
@@ -476,13 +528,13 @@ private fun AiModelPoolEditorList(
                 enabled = !busy,
                 onDraftChange = onDraftChange,
                 onNewBlankDraft = { blank ->
-                    onRequestDraftSwitch {
+                    onRequestDraftSwitch(true) {
                         onDraftChange(blank)
                         onBaselineChange(blank)
                     }
                 },
                 onSelectPresetDraft = { presetDraft ->
-                    onRequestDraftSwitch {
+                    onRequestDraftSwitch(true) {
                         onDraftChange(presetDraft)
                     }
                 }
@@ -492,22 +544,30 @@ private fun AiModelPoolEditorList(
             AiProfileEditorActions(
                 busy = busy,
                 onFetch = {
+                    val opSlot = targetSlot
+                    val opDraft = draft
                     runAsync {
-                        applyFetchModelsForDraft(context, draft).let { onDraftChange(it.first ?: draft); onStatus(it.second) }
+                        applyFetchModelsForDraft(context, opDraft).let { (nextDraft, msg) ->
+                            if (nextDraft != null && isSlotCurrent(opSlot)) onDraftChange(nextDraft)
+                            onStatus(msg)
+                        }
                     }
                 },
                 onTest = {
+                    val opDraft = draft
                     runAsync {
-                        val key = draft.apiKey.ifBlank {
-                            withContext(Dispatchers.IO) { AiModelPoolStore.getApiKey(context, draft.editingId) }
+                        val key = opDraft.apiKey.ifBlank {
+                            withContext(Dispatchers.IO) { AiModelPoolStore.getApiKey(context, opDraft.editingId) }
                         }
-                        onStatus(testAiEndpointConnectivity(draft.baseUrl, key, resolveDraftTargetModel(draft)))
+                        onStatus(testAiEndpointConnectivity(opDraft.baseUrl, key, resolveDraftTargetModel(opDraft)))
                     }
                 },
                 onSave = {
+                    val opSlot = targetSlot
+                    val opDraft = draft
                     runAsync {
-                        saveDraftProfileAction(context, draft, targetSlot).let { (savedDraft, msg) ->
-                            if (savedDraft != null) {
+                        saveDraftProfileAction(context, opDraft, opSlot).let { (savedDraft, msg) ->
+                            if (savedDraft != null && isSlotCurrent(opSlot)) {
                                 onDraftChange(savedDraft)
                                 onBaselineChange(savedDraft)
                             }
@@ -540,6 +600,7 @@ private fun SavedProfilesList(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @NonRestartableComposable
 @Composable
 private fun AiProfileEditorActions(
@@ -548,11 +609,14 @@ private fun AiProfileEditorActions(
     onTest: () -> Unit,
     onSave: () -> Unit
 ) {
-    val gmo = GmoTheme.colors
-    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        PoolActionPill(if (busy) "处理中" else "拉取 /models", enabled = !busy, primary = false, onClick = onFetch, Modifier.weight(1f))
-        PoolActionPill("测试连通", enabled = !busy, primary = false, onClick = onTest, Modifier.weight(1f))
-        PoolActionPill("保存并设为当前", enabled = !busy, primary = true, onClick = onSave, Modifier.weight(1.1f))
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        PoolActionPill(if (busy) "处理中" else "拉取 /models", enabled = !busy, primary = false, onClick = onFetch)
+        PoolActionPill("测试连通", enabled = !busy, primary = false, onClick = onTest)
+        PoolActionPill("保存并设为当前", enabled = !busy, primary = true, onClick = onSave)
     }
 }
 
@@ -750,6 +814,7 @@ private fun AiProfileCapabilityToggles(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @NonRestartableComposable
 @Composable
 private fun SavedProfileCard(
@@ -790,9 +855,13 @@ private fun SavedProfileCard(
                     }
                 }
             }
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                PoolActionPill("设为当前", enabled = !busy, primary = true, onClick = onUseForAgent, Modifier.weight(1f))
-                PoolActionPill("编辑", enabled = !busy, primary = false, onClick = onEdit, Modifier.weight(1f))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PoolActionPill("设为当前", enabled = !busy, primary = true, onClick = onUseForAgent)
+                PoolActionPill("编辑", enabled = !busy, primary = false, onClick = onEdit)
                 GmoDestructivePill(label = "删除", enabled = !busy, onClick = onDelete, colors = gmo)
             }
         }

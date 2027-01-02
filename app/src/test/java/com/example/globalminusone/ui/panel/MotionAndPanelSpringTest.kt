@@ -180,23 +180,23 @@ class MotionAndPanelSpringTest {
     fun suspensionBallSnap_respectsThrowVelocityAndMidpointFallback() {
         // Rightward throw from left half snaps to right edge; leftward throw from right half snaps left.
         assertEquals(
-            0.98f,
+            1.0f,
             OverlayVisibilityPolicy.snapSuspensionBallXPercentWithVelocity(0.25f, 1.4f, true),
             0.0001f
         )
         assertEquals(
-            0.02f,
+            0.0f,
             OverlayVisibilityPolicy.snapSuspensionBallXPercentWithVelocity(0.75f, -1.4f, true),
             0.0001f
         )
         // Slow drag obeys midpoint fallback.
         assertEquals(
-            0.02f,
+            0.0f,
             OverlayVisibilityPolicy.snapSuspensionBallXPercentWithVelocity(0.35f, 0.2f, true),
             0.0001f
         )
         assertEquals(
-            0.98f,
+            1.0f,
             OverlayVisibilityPolicy.snapSuspensionBallXPercentWithVelocity(0.65f, -0.2f, true),
             0.0001f
         )
@@ -207,7 +207,7 @@ class MotionAndPanelSpringTest {
             0.0001f
         )
         assertEquals(
-            0.98f,
+            1.0f,
             OverlayVisibilityPolicy.snapSuspensionBallXPercentWithVelocity(1.2f, -3.0f, false),
             0.0001f
         )

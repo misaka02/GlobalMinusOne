@@ -13,6 +13,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
 import com.example.globalminusone.data.AppLaunchMode
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
@@ -250,12 +251,16 @@ internal fun RenderContentMediaOrToolCardSlot(
     onWidgetMenuTrigger: () -> Unit,
     onOpenPhotoCubePicker: () -> Unit
 ) {
+    val context = LocalContext.current
     val sourcePageId by repository.collectStateSlice(key = pageIndex to item.id) { state ->
         resolveSourcePageId(state.pages, pageIndex, item.id)
     }
     val saveComponentText: (String) -> Unit = { nextText ->
         val targetPage = resolveTargetPageIndex(repository.state.value.pages, sourcePageId)
-        if (targetPage >= 0) repository.updateComponentText(targetPage, item.id, nextText)
+        val saved = targetPage >= 0 && repository.updateComponentText(targetPage, item.id, nextText)
+        if (!saved) {
+            android.widget.Toast.makeText(context, "内容未保存，布局可能已锁定或卡片已变化", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
     when (item.type) {
         ComponentType.APP_WIDGET -> AppWidgetCardSlot(
@@ -378,9 +383,13 @@ private fun HitokotoCardSlot(
     repository: MinusOneRepository,
     isEditMode: Boolean
 ) {
+    val context = LocalContext.current
     val customMotto by repository.collectStateSlice("hitokoto_motto") { it.appearanceConfig.customMotto }
     val onSaveMotto: (String) -> Unit = { next ->
-        repository.updateAppearanceConfig { it.copy(customMotto = next) }
+        val saved = repository.updateAppearanceConfig { it.copy(customMotto = next) }
+        if (!saved) {
+            android.widget.Toast.makeText(context, "一言未保存，请重试", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
     FunctionalCardPopOutWrapper(
         item = item,

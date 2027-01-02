@@ -193,6 +193,24 @@ internal class GitHubSyncClient(
         internal fun validateGitHubEndpoint(rawUrl: String) =
             CloudBackupArchiveHelper.validateHttpsHost(rawUrl, ALLOWED_HOSTS, "GitHub")
 
+        internal fun validateGitHubVerificationUri(rawUri: String): String {
+            val clean = rawUri.trim()
+            require(clean.isNotEmpty() && clean.none { it.code < 0x20 || it.code == 0x7F }) {
+                "GitHub 返回了非法验证链接，已拒绝打开"
+            }
+            val uri = try {
+                java.net.URI(clean)
+            } catch (e: java.net.URISyntaxException) {
+                throw IllegalArgumentException("GitHub 返回了非法验证链接，已拒绝打开", e)
+            }
+            require(
+                uri.scheme.equals("https", ignoreCase = true) &&
+                    uri.rawUserInfo == null &&
+                    uri.host.equals("github.com", ignoreCase = true)
+            ) { "GitHub 验证链接必须为 https://github.com 域名" }
+            return clean
+        }
+
         suspend fun requestDeviceCode(
             clientId: String,
             scope: String = GitHubAuthStore.DEVICE_FLOW_SCOPE,
@@ -211,7 +229,9 @@ internal class GitHubSyncClient(
             }
             val deviceCode = CloudBackupArchiveHelper.optStr(obj, "device_code")
             val userCode = CloudBackupArchiveHelper.optStr(obj, "user_code")
-            val verifyUri = CloudBackupArchiveHelper.optStr(obj, "verification_uri").ifEmpty { "https://github.com/login/device" }
+            val verifyUri = validateGitHubVerificationUri(
+                CloudBackupArchiveHelper.optStr(obj, "verification_uri").ifEmpty { "https://github.com/login/device" }
+            )
             require(deviceCode.isNotEmpty() && userCode.isNotEmpty()) { "GitHub 未返回设备验证码" }
             GitHubDeviceCodeResponse(
                 deviceCode, userCode, verifyUri,
@@ -323,7 +343,7 @@ internal class GitHubSyncClient(
     }
 }
 
-private data class GitHubHttpResult(val status: Int, val body: String)
+internal data class GitHubHttpResult(val status: Int, val body: String)
 private const val GITHUB_JSON_ACCEPT = "application/vnd.github+json"
 private const val GITHUB_RAW_ACCEPT = "application/vnd.github.raw+json"
 private const val GITHUB_CONNECT_TIMEOUT_MS = 15_000
@@ -342,13 +362,20 @@ private fun githubContentsUrl(apiBase: String, owner: String, repo: String, path
     return if (ref.isNullOrBlank()) full else "$full?ref=${urlEnc(ref)}"
 }
 
-private fun ensurePrivateRepository(apiBase: String, owner: String, repo: String, token: String) {
+private fun ensurePrivateRepository(apiBase: String, owner: String, repo: String, token: String) =
+    ensurePrivateRepositoryWithExecutor(apiBase, owner, repo, token, ::executeGitHubRequest)
+
+internal fun ensurePrivateRepositoryWithExecutor(
+    apiBase: String,
+    owner: String,
+    repo: String,
+    token: String,
+    request: (url: String, method: String, accessToken: String, jsonBody: String?) -> GitHubHttpResult
+) {
     val repoUrl = "${apiBase.trimEnd('/')}/repos/${urlEnc(owner)}/${urlEnc(repo)}"
-    val existing = executeGitHubRequest(repoUrl, "GET", token)
+    val existing = request(repoUrl, "GET", token, null)
     if (existing.status in 200..299) {
-        val obj = CloudBackupArchiveHelper.json.parseToJsonElement(existing.body).jsonObject
-        val isPrivate = (obj["private"] as? JsonPrimitive)?.booleanOrNull == true
-        check(isPrivate) { "仓库 $owner/$repo 是公开仓库，为保护隐私请改用私有仓库名" }
+        assertPrivateRepoJson(owner, repo, existing.body)
         return
     }
     if (existing.status != 404) {
@@ -358,10 +385,26 @@ private fun ensurePrivateRepository(apiBase: String, owner: String, repo: String
         put("name", repo); put("private", true); put("auto_init", false)
         put("description", "GlobalMinusOne end-to-end encrypted configuration sync")
     }.toString()
-    val created = executeGitHubRequest("${apiBase.trimEnd('/')}/user/repos", "POST", token, payload)
-    if (created.status !in 200..299 && created.status != 422) {
+    val created = request("${apiBase.trimEnd('/')}/user/repos", "POST", token, payload)
+    if (created.status in 200..299) {
+        if (created.body.isNotBlank()) assertPrivateRepoJson(owner, repo, created.body)
+        return
+    }
+    if (created.status == 422) {
+        val rechecked = request(repoUrl, "GET", token, null)
+        if (rechecked.status in 200..299) {
+            assertPrivateRepoJson(owner, repo, rechecked.body)
+            return
+        }
         throw IOException(formatGitHubError("自动创建私有仓库失败", created.status, created.body))
     }
+    throw IOException(formatGitHubError("自动创建私有仓库失败", created.status, created.body))
+}
+
+private fun assertPrivateRepoJson(owner: String, repo: String, body: String) {
+    val obj = CloudBackupArchiveHelper.json.parseToJsonElement(body).jsonObject
+    val isPrivate = (obj["private"] as? JsonPrimitive)?.booleanOrNull == true
+    check(isPrivate) { "仓库 $owner/$repo 是公开仓库，为保护隐私请改用私有仓库名" }
 }
 
 private fun probeSnapshotFile(

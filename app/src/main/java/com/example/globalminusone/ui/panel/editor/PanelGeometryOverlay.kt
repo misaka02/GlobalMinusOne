@@ -41,7 +41,7 @@ internal fun PanelGeometryOverlay(
     screenHeight: Float,
     right: Boolean,
     onPreview: (ThemeConfig) -> Unit,
-    onCommit: (ThemeConfig) -> Unit,
+    onCommit: (ThemeConfig) -> Boolean,
     onCancel: () -> Unit,
     onDragActiveChange: (Boolean) -> Unit = {},
     anchor: PanelAnchor = if (right) PanelAnchor.RIGHT else PanelAnchor.LEFT,
@@ -107,7 +107,7 @@ private fun PanelGeometryHandleBox(
     hit: Float,
     accent: androidx.compose.ui.graphics.Color,
     onPreview: (ThemeConfig) -> Unit,
-    onCommit: (ThemeConfig) -> Unit,
+    onCommit: (ThemeConfig) -> Boolean,
     onCancel: () -> Unit,
     onDragActiveChange: (Boolean) -> Unit
 ) {
@@ -151,7 +151,7 @@ private fun Modifier.geometryDragHandle(
     isLandscape: Boolean,
     isLargeScreen: Boolean,
     onPreview: (ThemeConfig) -> Unit,
-    onCommit: (ThemeConfig) -> Unit,
+    onCommit: (ThemeConfig) -> Boolean,
     onCancel: () -> Unit,
     onDragActiveChange: (Boolean) -> Unit
 ): Modifier {
@@ -191,7 +191,7 @@ private fun Modifier.geometryDragHandle(
                     },
                     onPreview = preview
                 )
-                if (result?.persist == true) commit(result.theme) else cancel()
+                if (result?.persist != true || !commit(result.theme)) cancel()
             } finally {
                 if (dragMoved) dragActiveChange(false)
                 ownership.release(owner)

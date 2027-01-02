@@ -19,6 +19,9 @@ import com.example.globalminusone.data.policy.EmptyGridCell
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.PanelPalette
 
+internal fun gridEmptyCellKey(row: Int, col: Int): Long =
+    (row.toLong() shl 32) or (col.toLong() and 0xFFFF_FFFFL)
+
 @Composable
 internal fun GridEmptyCellAddLayer(
     emptyCells: List<EmptyGridCell>,
@@ -26,7 +29,7 @@ internal fun GridEmptyCellAddLayer(
     onAddAtCell: (col: Int, row: Int) -> Unit
 ) {
     emptyCells.forEach { cell ->
-        key(cell.row * 32 + cell.col) {
+        key(gridEmptyCellKey(cell.row, cell.col)) {
             Surface(
                 onClick = { onAddAtCell(cell.col, cell.row) },
                 modifier = Modifier

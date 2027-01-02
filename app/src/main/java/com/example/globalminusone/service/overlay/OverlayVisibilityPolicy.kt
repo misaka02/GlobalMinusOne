@@ -8,8 +8,12 @@ import com.example.globalminusone.data.ShowSideMode
 import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerSide
 import com.example.globalminusone.data.TriggerWay
+import com.example.globalminusone.data.policy.BALL_POS_MAX_PERCENT
+import com.example.globalminusone.data.policy.BALL_POS_MIN_PERCENT
+import com.example.globalminusone.data.policy.DEFAULT_BALL_POS_X_PERCENT
 import com.example.globalminusone.data.policy.ScenarioRuntimeSignals
 import com.example.globalminusone.data.policy.resolveScenarioTriggerProtection
+import com.example.globalminusone.data.policy.sanitizeBallPosPercent
 
 /** Shared visibility rules for both edge triggers and newly created floating balls. */
 internal object OverlayVisibilityPolicy {
@@ -19,7 +23,17 @@ internal object OverlayVisibilityPolicy {
     fun resolveEffectiveLandscapeBehavior(
         state: GlobalMinusOneState,
         spotOverride: LandscapeTriggerBehavior? = null
-    ): LandscapeTriggerBehavior = spotOverride ?: state.triggerConfig.resolvedLandscapeBehavior()
+    ): LandscapeTriggerBehavior {
+        if (spotOverride != null && spotOverride != LandscapeTriggerBehavior.CUSTOM_PER_SPOT) {
+            return spotOverride
+        }
+        val global = state.triggerConfig.resolvedLandscapeBehavior()
+        return if (global == LandscapeTriggerBehavior.CUSTOM_PER_SPOT) {
+            LandscapeTriggerBehavior.HIDE
+        } else {
+            global
+        }
+    }
 
     fun shouldForceSecondSlideInLandscape(
         state: GlobalMinusOneState,
@@ -70,9 +84,9 @@ internal object OverlayVisibilityPolicy {
      * BUG-003 fix: Optional horizontal edge-snap for the suspension ball after a drag gesture.
      */
     fun snapSuspensionBallXPercent(posXPercent: Float, snapToEdge: Boolean): Float {
-        val clamped = posXPercent.coerceIn(0.02f, 0.98f)
+        val clamped = sanitizeBallPosPercent(posXPercent, DEFAULT_BALL_POS_X_PERCENT)
         if (!snapToEdge) return clamped
-        return if (clamped < 0.5f) 0.02f else 0.98f
+        return if (clamped < 0.5f) BALL_POS_MIN_PERCENT else BALL_POS_MAX_PERCENT
     }
 
     /** Velocity-aware horizontal edge-snap: fast horizontal flick snaps to the flicked side. */
@@ -81,11 +95,12 @@ internal object OverlayVisibilityPolicy {
         velocityXFractionPerSec: Float,
         snapToEdge: Boolean
     ): Float {
-        val clamped = posXPercent.coerceIn(0.02f, 0.98f)
+        val clamped = sanitizeBallPosPercent(posXPercent, DEFAULT_BALL_POS_X_PERCENT)
         if (!snapToEdge) return clamped
+        val safeVel = velocityXFractionPerSec.takeIf { it.isFinite() } ?: 0f
         return when {
-            velocityXFractionPerSec >= 0.9f -> 0.98f
-            velocityXFractionPerSec <= -0.9f -> 0.02f
+            safeVel >= 0.9f -> BALL_POS_MAX_PERCENT
+            safeVel <= -0.9f -> BALL_POS_MIN_PERCENT
             else -> snapSuspensionBallXPercent(clamped, true)
         }
     }

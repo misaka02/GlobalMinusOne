@@ -188,7 +188,7 @@ internal fun AppContextMenuTarget(
             else -> actions?.updateAppAppearance(packageName, iconUri = "") == true
         }
     }
-    Box(modifier.onGloballyPositioned { anchorBounds = it.boundsInRoot() }.semantics(mergeDescendants = true) {
+    Box(modifier.onGloballyPositioned { if (it.isAttached) anchorBounds = it.boundsInRoot() }.semantics(mergeDescendants = true) {
         contentDescription = label
         if (effectiveEnabled) onLongClick(label = "打开应用或快捷方式菜单") { expanded = true; true }
     }.cardLongPressToEdit(packageName to label, effectiveEnabled && (folderInteraction == null || locked)) { expanded = true }

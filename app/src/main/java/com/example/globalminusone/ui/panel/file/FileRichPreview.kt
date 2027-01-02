@@ -336,7 +336,9 @@ private fun PdfPagePreviewContent(
 /** Playback is opt-in. Closing/hiding the panel releases it; titlebar collapse keeps it composed. */
 @Composable
 internal fun MediaFilePreview(preview: BrowserPreview.Media) {
-    if (preview.video) VideoFilePreview(preview) else AudioFilePreview(preview)
+    key(preview.uri, preview.video) {
+        if (preview.video) VideoFilePreview(preview) else AudioFilePreview(preview)
+    }
 }
 
 private fun releaseMediaPlayerSafely(
@@ -624,27 +626,104 @@ private fun AudioPreviewControlsView(
     }
 }
 
+internal enum class VideoPlayButtonAction {
+    IGNORE_PREPARING,
+    PAUSE,
+    START_READY,
+    PREPARE_AND_START
+}
+
+internal fun resolveVideoPlayButtonAction(
+    playing: Boolean,
+    preparing: Boolean,
+    ready: Boolean
+): VideoPlayButtonAction = when {
+    preparing -> VideoPlayButtonAction.IGNORE_PREPARING
+    playing -> VideoPlayButtonAction.PAUSE
+    ready -> VideoPlayButtonAction.START_READY
+    else -> VideoPlayButtonAction.PREPARE_AND_START
+}
+
+internal fun shouldStartPreparedVideo(
+    windowContentVisible: Boolean,
+    restoreAfterCollapse: Boolean,
+    resumeAfterCollapse: Boolean,
+    pendingStartAfterPrepare: Boolean
+): Boolean {
+    if (!windowContentVisible) return false
+    return if (restoreAfterCollapse) resumeAfterCollapse else pendingStartAfterPrepare
+}
+
 @Suppress("CognitiveComplexMethod", "CyclomaticComplexMethod")
 @Composable
 private fun VideoFilePreview(preview: BrowserPreview.Media) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    var view by remember(preview) { mutableStateOf<VideoView?>(null) }
-    var ready by remember(preview) { mutableStateOf(false) }
-    var playing by remember(preview) { mutableStateOf(false) }
-    var error by remember(preview) { mutableStateOf<String?>(null) }
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val audioManager = remember(context) { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
+    var view by remember(preview.uri) { mutableStateOf<VideoView?>(null) }
+    var ready by remember(preview.uri) { mutableStateOf(false) }
+    var preparing by remember(preview.uri) { mutableStateOf(false) }
+    var pendingStartAfterPrepare by remember(preview.uri) { mutableStateOf(false) }
+    var playing by remember(preview.uri) { mutableStateOf(false) }
+    var error by remember(preview.uri) { mutableStateOf<String?>(null) }
     val windowContentVisible = LocalFloatingWindowContentVisible.current
     val latestContentVisible by rememberUpdatedState(windowContentVisible)
-    var lastContentVisible by remember(preview) { mutableStateOf(true) }
-    var restoreAfterCollapse by remember(preview) { mutableStateOf(false) }
-    var collapsedPosition by remember(preview) { mutableIntStateOf(0) }
-    var resumeAfterCollapse by remember(preview) { mutableStateOf(false) }
+    var lastContentVisible by remember(preview.uri) { mutableStateOf(windowContentVisible) }
+    var restoreAfterCollapse by remember(preview.uri) { mutableStateOf(false) }
+    var collapsedPosition by remember(preview.uri) { mutableIntStateOf(0) }
+    var resumeAfterCollapse by remember(preview.uri) { mutableStateOf(false) }
+
+    val videoAttributes = remember {
+        AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+            .build()
+    }
+    val focusRequest = remember(preview.uri, audioManager) {
+        AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+            .setAudioAttributes(videoAttributes)
+            .setOnAudioFocusChangeListener { change ->
+                if (change < 0) {
+                    mainHandler.post {
+                        runCatchingCancellable { view?.pause() }
+                        playing = false
+                    }
+                }
+            }.build()
+    }
+    fun abandonFocus() {
+        runCatchingCancellable { audioManager?.abandonAudioFocusRequest(focusRequest) }
+    }
+    fun startPreparedVideo(player: VideoView) {
+        runCatchingCancellable {
+            Android17CompatPolicy.resolveAudioPreviewVisibilityError(Build.VERSION.SDK_INT, latestContentVisible)?.let {
+                error = it; playing = false; return
+            }
+            val manager = audioManager
+            if (manager != null && manager.requestAudioFocus(focusRequest) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+                error = Android17CompatPolicy.formatAudioFocusDeniedMessage(Build.VERSION.SDK_INT)
+                playing = false
+                return
+            }
+            player.start()
+            playing = true
+            error = null
+        }.onFailure { err ->
+            AppRuntimeLogStore.warn(RuntimeLogCategory.FILE, "VIDEO_PREVIEW_START_FAIL", err.message.orEmpty().take(80))
+            abandonFocus()
+            error = err.message ?: "无法播放，请使用其他应用打开"
+            playing = false
+        }
+    }
     fun stop() {
         restoreAfterCollapse = false; resumeAfterCollapse = false; collapsedPosition = 0
+        preparing = false; pendingStartAfterPrepare = false
         runCatchingCancellable { view?.stopPlayback() }
+        abandonFocus()
         ready = false; playing = false
     }
-    DisposableEffect(preview, lifecycle) {
+    DisposableEffect(preview.uri, lifecycle) {
         val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_STOP) stop() }
         lifecycle.addObserver(observer)
         val receiver = object : BroadcastReceiver() {
@@ -655,6 +734,16 @@ private fun VideoFilePreview(preview: BrowserPreview.Media) {
             stop()
             lifecycle.removeObserver(observer)
             runCatchingCancellable { context.unregisterReceiver(receiver) }
+        }
+    }
+    LaunchedEffect(preparing) {
+        if (preparing) {
+            delay(15_000)
+            if (preparing) {
+                AppRuntimeLogStore.warn(RuntimeLogCategory.FILE, "VIDEO_PREVIEW_TIMEOUT", "VideoView prepare 超过 15s")
+                stop()
+                error = "视频准备超时，请检查文件权限后重试"
+            }
         }
     }
     val gmo = GmoTheme.colors
@@ -668,20 +757,32 @@ private fun VideoFilePreview(preview: BrowserPreview.Media) {
             GmoTonalButton(
                 tone = GmoButtonTone.ACCENT_SOFT,
                 colors = gmo,
+                enabled = !preparing,
                 onClick = {
                     error = null
                     val player = view ?: return@GmoTonalButton
-                    runCatchingCancellable {
-                        if (playing) { player.pause(); playing = false }
-                        else if (ready) { player.start(); playing = true }
-                        else { player.setVideoURI(preview.uri); player.start(); playing = true }
-                    }.onFailure { err ->
-                        AppRuntimeLogStore.warn(RuntimeLogCategory.FILE, "VIDEO_PREVIEW_PLAY_FAIL", err.message.orEmpty().take(80))
-                        error = err.message ?: "无法播放，请使用其他应用打开"
-                        stop()
+                    when (resolveVideoPlayButtonAction(playing, preparing, ready)) {
+                        VideoPlayButtonAction.IGNORE_PREPARING -> Unit
+                        VideoPlayButtonAction.PAUSE -> {
+                            runCatchingCancellable { player.pause() }
+                            playing = false
+                            abandonFocus()
+                        }
+                        VideoPlayButtonAction.START_READY -> startPreparedVideo(player)
+                        VideoPlayButtonAction.PREPARE_AND_START -> {
+                            preparing = true
+                            pendingStartAfterPrepare = true
+                            runCatchingCancellable {
+                                player.setVideoURI(preview.uri)
+                            }.onFailure { err ->
+                                AppRuntimeLogStore.warn(RuntimeLogCategory.FILE, "VIDEO_PREVIEW_PLAY_FAIL", err.message.orEmpty().take(80))
+                                error = err.message ?: "无法播放，请使用其他应用打开"
+                                stop()
+                            }
+                        }
                     }
                 }
-            ) { Text(if (playing) "暂停" else "播放") }
+            ) { Text(if (preparing) "加载中…" else if (playing) "暂停" else "播放") }
             GmoTonalButton(tone = GmoButtonTone.NEUTRAL, colors = gmo, onClick = { stop() }) { Text("停止") }
             GmoTextButton(
                 contentColor = gmo.accentText,
@@ -692,7 +793,7 @@ private fun VideoFilePreview(preview: BrowserPreview.Media) {
                         }
                     }
                 },
-                enabled = ready
+                enabled = ready && !preparing
             ) { Text("后退10秒") }
             GmoTextButton(
                 contentColor = gmo.accentText,
@@ -703,7 +804,7 @@ private fun VideoFilePreview(preview: BrowserPreview.Media) {
                         }
                     }
                 },
-                enabled = ready
+                enabled = ready && !preparing
             ) { Text("前进10秒") }
         }
         error?.let { Text(it, color = gmo.destructive, style = GmoTypography.hint) }
@@ -713,14 +814,17 @@ private fun VideoFilePreview(preview: BrowserPreview.Media) {
                 lastContentVisible = windowContentVisible
                 if (!windowContentVisible) {
                     if (!restoreAfterCollapse) {
-                        restoreAfterCollapse = ready || playing
+                        restoreAfterCollapse = ready || playing || pendingStartAfterPrepare
                         collapsedPosition = runCatchingCancellable { player.currentPosition }.getOrDefault(0).coerceAtLeast(0)
-                        resumeAfterCollapse = playing
+                        resumeAfterCollapse = playing || pendingStartAfterPrepare
                     }
+                    preparing = false; pendingStartAfterPrepare = false
                     runCatchingCancellable { player.pause() }
+                    abandonFocus()
                     ready = false; playing = false
                     player.clearFocus()
                 } else if (restoreAfterCollapse) {
+                    preparing = true
                     runCatchingCancellable { player.setVideoURI(preview.uri) }.onFailure { err ->
                         AppRuntimeLogStore.warn(RuntimeLogCategory.FILE, "VIDEO_PREVIEW_RESTORE_FAIL", err.message.orEmpty().take(80))
                         error = "视频恢复失败，请重新播放"
@@ -729,45 +833,66 @@ private fun VideoFilePreview(preview: BrowserPreview.Media) {
                 }
             }
         }
-        AndroidView(
-            update = { player ->
-                player.visibility = if (windowContentVisible) android.view.View.VISIBLE else android.view.View.INVISIBLE
-            },
-            factory = { ctx ->
-                VideoView(ctx).apply {
-                    view = this
-                    setOnPreparedListener {
-                        if (!latestContentVisible) {
-                            runCatchingCancellable { pause() }
-                            ready = false; playing = false
-                        } else {
-                            ready = true
-                            if (restoreAfterCollapse) {
-                                seekTo(collapsedPosition)
-                                if (resumeAfterCollapse) start() else pause()
-                                playing = resumeAfterCollapse
+        key(preview.uri) {
+            AndroidView(
+                update = { player ->
+                    player.visibility = if (windowContentVisible) android.view.View.VISIBLE else android.view.View.INVISIBLE
+                },
+                factory = { ctx ->
+                    VideoView(ctx).apply {
+                        view = this
+                        setAudioFocusRequest(AudioManager.AUDIOFOCUS_NONE)
+                        setOnPreparedListener {
+                            preparing = false
+                            if (!latestContentVisible) {
+                                runCatchingCancellable { pause() }
+                                abandonFocus()
+                                ready = false; playing = false; pendingStartAfterPrepare = false
+                            } else {
+                                ready = true
+                                val wasRestoring = restoreAfterCollapse
+                                val wantStart = shouldStartPreparedVideo(
+                                    windowContentVisible = latestContentVisible,
+                                    restoreAfterCollapse = wasRestoring,
+                                    resumeAfterCollapse = resumeAfterCollapse,
+                                    pendingStartAfterPrepare = pendingStartAfterPrepare
+                                )
                                 restoreAfterCollapse = false
+                                pendingStartAfterPrepare = false
+                                if (wasRestoring) seekTo(collapsedPosition)
+                                if (wantStart) {
+                                    startPreparedVideo(this)
+                                } else {
+                                    runCatchingCancellable { pause() }
+                                    playing = false
+                                }
                             }
                         }
+                        setOnCompletionListener {
+                            playing = false
+                            abandonFocus()
+                        }
+                        setOnErrorListener { _, what, extra ->
+                            AppRuntimeLogStore.warn(RuntimeLogCategory.FILE, "VIDEO_PREVIEW_MEDIA_ERROR", "what=$what extra=$extra")
+                            error = "设备无法解码此媒体，请使用其他应用打开"
+                            stop()
+                            true
+                        }
                     }
-                    setOnCompletionListener { playing = false }
-                    setOnErrorListener { _, what, extra ->
-                        AppRuntimeLogStore.warn(RuntimeLogCategory.FILE, "VIDEO_PREVIEW_MEDIA_ERROR", "what=$what extra=$extra")
-                        error = "设备无法解码此媒体，请使用其他应用打开"
-                        stop()
-                        true
+                },
+                onRelease = { released ->
+                    released.setOnPreparedListener(null)
+                    released.setOnCompletionListener(null)
+                    released.setOnErrorListener(null)
+                    runCatchingCancellable { released.stopPlayback() }
+                    abandonFocus()
+                    if (view === released) {
+                        view = null; ready = false; preparing = false; pendingStartAfterPrepare = false; playing = false
                     }
-                }
-            },
-            onRelease = { released ->
-                released.setOnPreparedListener(null)
-                released.setOnCompletionListener(null)
-                released.setOnErrorListener(null)
-                runCatchingCancellable { released.stopPlayback() }
-                if (view === released) { view = null; ready = false; playing = false }
-            },
-            modifier = (if (preview.video) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(160.dp))
-                .ownPanelScrollGestures(true)
-        )
+                },
+                modifier = (if (preview.video) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth().height(160.dp))
+                    .ownPanelScrollGestures(true)
+            )
+        }
     }
 }

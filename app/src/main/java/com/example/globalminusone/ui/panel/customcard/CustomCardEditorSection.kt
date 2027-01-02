@@ -287,9 +287,15 @@ private fun CustomCardSubPageBody(
                     try {
                         withContext(Dispatchers.IO) { store.commitImport(staged) }
                             .onSuccess { rec ->
-                                importCommitError = null
-                                onExitPaste()
-                                addCustomCardComponent(rec.manifest, onAdd)
+                                val added = addCustomCardComponent(rec.manifest, onAdd)
+                                if (added) {
+                                    importCommitError = null
+                                    onExitPaste()
+                                } else {
+                                    val msg = "卡片已导入到本地库，但添加到当前面板失败（布局可能已锁定或目标已失效）"
+                                    importCommitError = msg
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
                             }
                             .onFailure { err ->
                                 val msg = formatCustomCardImportCommitError(err)
@@ -344,9 +350,15 @@ private fun CustomCardInstalledList(
     modifier: Modifier = Modifier,
     installingSamples: Boolean = false
 ) {
+    val context = LocalContext.current
     val missingSamples = remember(cards) {
         val ids = cards.map { it.manifest.id }.toSet()
         BuiltInCustomCardTemplates.extendedAll.any { it.id !in ids }
+    }
+    fun tryAddToPanel(manifest: CustomCardManifest) {
+        if (!addCustomCardComponent(manifest, onAdd)) {
+            Toast.makeText(context, "添加自定义卡片失败，布局可能已锁定或目标已失效", Toast.LENGTH_SHORT).show()
+        }
     }
     LazyColumn(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         items(cards, key = { it.manifest.id }) { record ->
@@ -357,7 +369,7 @@ private fun CustomCardInstalledList(
                     previewing = showingPreview,
                     colors = colors,
                     onTogglePreview = { onTogglePreview(record.manifest.id) },
-                    onSelect = { addCustomCardComponent(record.manifest, onAdd) }
+                    onSelect = { tryAddToPanel(record.manifest) }
                 )
                 if (showingPreview && previewStaged != null && previewStaged.manifest.id == record.manifest.id) {
                     CustomCardLivePreviewBox(
@@ -368,7 +380,7 @@ private fun CustomCardInstalledList(
                     )
                     com.example.globalminusone.ui.shared.GmoTonalButton(
                         tone = com.example.globalminusone.ui.shared.GmoButtonTone.PRIMARY,
-                        onClick = { addCustomCardComponent(record.manifest, onAdd) },
+                        onClick = { tryAddToPanel(record.manifest) },
                         modifier = Modifier.fillMaxWidth()
                     ) { Text("添加到当前面板", fontSize = 12.sp) }
                 }
@@ -601,7 +613,7 @@ private fun CustomCardPropFieldsList(
     }
 }
 
-private fun addCustomCardComponent(m: CustomCardManifest, onAdd: (ComponentItem, String) -> Boolean) {
+internal fun addCustomCardComponent(m: CustomCardManifest, onAdd: (ComponentItem, String) -> Boolean): Boolean =
     onAdd(
         ComponentItem(
             type = ComponentType.CUSTOM_CARD,
@@ -613,7 +625,6 @@ private fun addCustomCardComponent(m: CustomCardManifest, onAdd: (ComponentItem,
         ),
         "已添加自定义卡片「${m.name}」"
     )
-}
 
 internal data class BuiltInTemplatesInstallResult(
     val installedCount: Int,

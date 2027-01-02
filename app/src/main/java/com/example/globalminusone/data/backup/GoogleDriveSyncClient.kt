@@ -11,6 +11,7 @@ import java.net.URL
 import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
@@ -292,17 +293,18 @@ internal class GoogleDriveSyncClient(
             if (!forceRefresh && config.accessToken.isNotBlank() && config.accessTokenExpiresAtMs - TOKEN_REFRESH_LEAD_MS > nowMs) {
                 return Result.success(config.accessToken)
             }
-            return refreshAccessToken(
+            val refreshed = refreshAccessToken(
                 config.refreshToken,
                 config.effectiveClientId(),
                 config.effectiveClientSecret(),
                 tokenEndpoint,
                 ioDispatcher
-            ).map { resp ->
-                val expiresAt = nowMs + resp.expiresInSeconds.coerceAtLeast(60L) * 1000L
-                GoogleDriveAuthStore.saveTokens(context, resp.accessToken, expiresAt, resp.refreshToken)
-                resp.accessToken
+            ).getOrElse { return Result.failure(it) }
+            val expiresAt = nowMs + refreshed.expiresInSeconds.coerceAtLeast(60L) * 1000L
+            withContext(ioDispatcher) {
+                GoogleDriveAuthStore.saveTokens(context, refreshed.accessToken, expiresAt, refreshed.refreshToken)
             }
+            return Result.success(refreshed.accessToken)
         }
 
         private fun createClient(context: Context, config: GoogleDriveSyncConfig, ioDispatcher: CoroutineDispatcher) =
@@ -344,16 +346,20 @@ internal class GoogleDriveSyncClient(
             val (payload, encrypted) = CloudBackupArchiveHelper.runCloudIo(ioDispatcher, "Google Drive") {
                 CloudBackupArchiveHelper.captureAndEncryptSnapshot(context, repository, config.encryptionPassphrase)
             }.getOrElse { return Result.failure(it) }
-            return createClient(context, config, ioDispatcher)
+            val uploaded = createClient(context, config, ioDispatcher)
                 .uploadFile(safeName, encrypted, overwrite, targetFileId)
-                .map { meta ->
-                    val summary = "$safeName · ${CloudBackupArchiveHelper.formatUploadSummary(payload, encrypted.size)}"
-                    GoogleDriveAuthStore.updateLastSyncMetadata(context, summary, meta.validator, meta.remoteId)
-                    AppRuntimeLogStore.info(RuntimeLogCategory.BACKUP, "GDRIVE_UPLOAD_OK", summary)
-                    summary
-                }.onFailure { err ->
-                    CloudSyncErrorClassifier.logFailure(RuntimeLogCategory.BACKUP, "GDRIVE_UPLOAD_FAIL", err)
-                }
+            val meta = uploaded.getOrElse { err ->
+                CloudSyncErrorClassifier.logFailure(RuntimeLogCategory.BACKUP, "GDRIVE_UPLOAD_FAIL", err)
+                return Result.failure(err)
+            }
+            return CloudBackupArchiveHelper.runCloudIo(ioDispatcher, "Google Drive") {
+                val summary = "$safeName · ${CloudBackupArchiveHelper.formatUploadSummary(payload, encrypted.size)}"
+                GoogleDriveAuthStore.updateLastSyncMetadata(context, summary, meta.validator, meta.remoteId)
+                AppRuntimeLogStore.info(RuntimeLogCategory.BACKUP, "GDRIVE_UPLOAD_OK", summary)
+                summary
+            }.onFailure { err ->
+                CloudSyncErrorClassifier.logFailure(RuntimeLogCategory.BACKUP, "GDRIVE_UPLOAD_FAIL", err)
+            }
         }
 
         suspend fun downloadAndPreviewSnapshot(

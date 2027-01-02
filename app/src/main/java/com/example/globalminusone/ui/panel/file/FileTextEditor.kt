@@ -89,6 +89,24 @@ internal fun resolveFileTextEditorBackOutcome(
     else -> FileTextEditorBackOutcome.CLOSE_EDITOR
 }
 
+internal enum class FileTextEditorCompleteAction {
+    IGNORED_BUSY,
+    SHOW_CONFIRM_EXIT,
+    FINISH_SAVED,
+    FINISH_CLOSE
+}
+
+internal fun resolveFileTextEditorCompleteAction(
+    busy: Boolean,
+    dirty: Boolean,
+    hasCompletedReceipt: Boolean
+): FileTextEditorCompleteAction = when {
+    busy -> FileTextEditorCompleteAction.IGNORED_BUSY
+    dirty -> FileTextEditorCompleteAction.SHOW_CONFIRM_EXIT
+    hasCompletedReceipt -> FileTextEditorCompleteAction.FINISH_SAVED
+    else -> FileTextEditorCompleteAction.FINISH_CLOSE
+}
+
 /**
  * Determines whether the text editor has unsaved changes.
  * For newly created files, renaming away from [defaultName] also counts as dirty so exiting does not silently drop it.
@@ -118,9 +136,10 @@ internal fun FileTextEditor(
     val gmo = GmoTheme.colors
     var original by remember(entry?.location?.key) { mutableStateOf<EditableFileText?>(null) }
     var text by remember(entry?.location?.key) { mutableStateOf("") }
-    var name by remember { mutableStateOf(DEFAULT_NEW_TEXT_FILE_NAME) }
+    var name by remember(entry?.location?.key, parent?.key) { mutableStateOf(DEFAULT_NEW_TEXT_FILE_NAME) }
     var busy by remember(entry?.location?.key) { mutableStateOf(entry != null) }
     var error by remember(entry?.location?.key) { mutableStateOf<String?>(null) }
+    var orphanActionError by remember(entry?.location?.key) { mutableStateOf<String?>(null) }
     var notice by remember(entry?.location?.key) { mutableStateOf<String?>(null) }
     var confirmSave by remember { mutableStateOf(false) }
     var confirmExit by remember { mutableStateOf(false) }
@@ -317,8 +336,8 @@ internal fun FileTextEditor(
                 Text("不会remount或改变owner/mode/SELinux。系统服务可能同时改写配置；错误内容可能导致功能异常。数据库、密钥、启动和可执行文件受保护。")
                 if (rollbackSnapshot != null) Text("备份：${rootReceipt?.backupPath}\n备份指纹：${rootReceipt?.originalHash}", style = MaterialTheme.typography.bodySmall)
                 Row {
-                    TextButton(onClick = { unlockReview = false; rollbackSnapshot = null }) { Text("取消") }
-                    TextButton(onClick = {
+                    TextButton(onClick = { unlockReview = false; rollbackSnapshot = null }, enabled = !busy) { Text("取消") }
+                    TextButton(enabled = !busy, onClick = {
                         if (rollbackSnapshot != null) {
                             val current = requireNotNull(rollbackSnapshot); rollbackSnapshot = null; busy = true; error = null; notice = null
                             scope.launch {
@@ -365,7 +384,7 @@ internal fun FileTextEditor(
                             confirmSave = false; busy = true; error = null; notice = null
                             scope.launch {
                                 try {
-                                    if (entry == null) manager.createText(requireNotNull(parent), name, text)
+                                    if (entry == null) manager.createText(requireNotNull(parent), name.trim(), text)
                                     else {
                                         if (rootTarget) RootFileIo.approveText(entry.location, requireNotNull(original).fingerprint, text)
                                         manager.saveText(entry, requireNotNull(original).fingerprint, text, parent)
@@ -437,7 +456,10 @@ internal fun FileTextEditor(
                 }
             }
             if (!rootTarget && orphanRecoveries.isNotEmpty()) {
-                OrphanSafRecoveryBanner(orphanRecoveries.size, !busy) { showOrphanDialog = true }
+                OrphanSafRecoveryBanner(orphanRecoveries.size, !busy) {
+                    orphanActionError = null
+                    showOrphanDialog = true
+                }
             }
             if (rootTarget && !writable && original != null && !busy) TextButton(onClick = {
                 busy = true; error = null; notice = null
@@ -457,7 +479,17 @@ internal fun FileTextEditor(
                 var confirmDismissReceipt by remember(receipt.backupPath) { mutableStateOf(false) }
                 Text("${receipt.status}\n原始备份：${receipt.backupPath}", style = MaterialTheme.typography.labelSmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
                 Row {
-                    TextButton(onClick = { if (receipt.completed) onSaved() else onClose() }, enabled = !busy) { Text("完成") }
+                    TextButton(
+                        onClick = {
+                            when (resolveFileTextEditorCompleteAction(busy, dirty, receipt.completed)) {
+                                FileTextEditorCompleteAction.IGNORED_BUSY -> Unit
+                                FileTextEditorCompleteAction.SHOW_CONFIRM_EXIT -> requestCancelClick()
+                                FileTextEditorCompleteAction.FINISH_SAVED -> onSaved()
+                                FileTextEditorCompleteAction.FINISH_CLOSE -> onClose()
+                            }
+                        },
+                        enabled = !busy
+                    ) { Text("完成") }
                     TextButton(onClick = {
                         busy = true
                         scope.launch {
@@ -550,17 +582,26 @@ internal fun FileTextEditor(
             OrphanSafRecoveryDialog(
                 orphans = orphanRecoveries,
                 busy = busy,
-                onDismiss = { if (!busy) showOrphanDialog = false },
+                errorMessage = orphanActionError,
+                onDismiss = {
+                    if (!busy) {
+                        orphanActionError = null
+                        showOrphanDialog = false
+                    }
+                },
                 onShare = { orphan ->
                     if (busy) return@OrphanSafRecoveryDialog
                     busy = true
+                    orphanActionError = null
                     keyboard?.hide(); focus.clearFocus()
                     scope.launch {
                         try {
                             runCatchingCancellable { manager.shareOrphanTextRecovery(orphan) }
                                 .onFailure { err ->
                                     AppRuntimeLogStore.warn(RuntimeLogCategory.FILE, "ORPHAN_RECOVERY_SHARE_FAIL", err.message.orEmpty().take(80))
-                                    error = err.message ?: "无法分享"
+                                    val msg = err.message ?: "无法分享"
+                                    error = msg
+                                    orphanActionError = msg
                                 }
                         } finally {
                             busy = false
@@ -570,6 +611,7 @@ internal fun FileTextEditor(
                 onDismissOrphan = { orphan ->
                     if (busy) return@OrphanSafRecoveryDialog
                     busy = true
+                    orphanActionError = null
                     scope.launch {
                         try {
                             runCatchingCancellable {
@@ -582,7 +624,9 @@ internal fun FileTextEditor(
                                     "ORPHAN_RECOVERY_DISMISS_FAIL",
                                     err.message.orEmpty().take(80)
                                 )
-                                error = err.message ?: "清理未关联备份失败"
+                                val msg = err.message ?: "清理未关联备份失败"
+                                error = msg
+                                orphanActionError = msg
                             }
                         } finally {
                             busy = false
@@ -617,10 +661,12 @@ private fun OrphanSafRecoveryBanner(count: Int, enabled: Boolean, onManage: () -
 private fun OrphanSafRecoveryDialog(
     orphans: List<OrphanSafRecovery>,
     busy: Boolean,
+    errorMessage: String? = null,
     onDismiss: () -> Unit,
     onShare: (OrphanSafRecovery) -> Unit,
     onDismissOrphan: (OrphanSafRecovery) -> Unit
 ) {
+    val gmo = GmoTheme.colors
     var pendingDeleteOrphan by remember(orphans) { mutableStateOf<OrphanSafRecovery?>(null) }
     val confirmTarget = pendingDeleteOrphan
     if (confirmTarget != null) {
@@ -630,10 +676,11 @@ private fun OrphanSafRecoveryDialog(
                 message = "确定要永久清理「${confirmTarget.fileName}」（${confirmTarget.sizeBytes} B）的恢复记录吗？清理前建议先「分享取回」。",
                 confirmLabel = "确认清理",
                 destructive = true,
+                instanceKey = confirmTarget.fileName,
                 onConfirm = { onDismissOrphan(confirmTarget) }
             ),
             busy = busy,
-            onDismiss = { pendingDeleteOrphan = null }
+            onDismiss = { if (!busy) pendingDeleteOrphan = null }
         )
         return
     }
@@ -647,6 +694,13 @@ private fun OrphanSafRecoveryDialog(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text("不会自动覆盖原文件；可导出分享取回，或确认后清理配额。", style = MaterialTheme.typography.bodySmall)
+                if (!errorMessage.isNullOrBlank()) {
+                    Text(
+                        text = errorMessage,
+                        color = gmo.destructive,
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
                 orphans.forEach { orphan ->
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text("${orphan.fileName} (${orphan.sizeBytes} B)", style = MaterialTheme.typography.labelMedium)

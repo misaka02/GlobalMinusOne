@@ -61,6 +61,7 @@ import com.example.globalminusone.theme.GmoTypography
 import com.example.globalminusone.ui.AppIcons as Icons
 import kotlinx.coroutines.CancellationException
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -229,6 +230,23 @@ internal fun fractionForSliderValue(
     return ((value - valueRange.start) / span).coerceIn(0f, 1f)
 }
 
+private fun fallbackInvalidSliderRange(rawValue: Float, start: Float, end: Float): Float = when {
+    rawValue.isFinite() -> rawValue
+    start.isFinite() -> start
+    end.isFinite() -> end
+    else -> 0f
+}
+
+private fun resolveNonDivisibleLastGridStop(start: Float, end: Float, step: Float): Float? {
+    val span = end - start
+    if (!span.isFinite()) return null
+    val totalSteps = span / step
+    if (!totalSteps.isFinite() || totalSteps > Int.MAX_VALUE.toFloat()) return null
+    val lastGridValue = (start + floor(totalSteps) * step).coerceIn(start, end)
+    val eps = 1e-5f * maxOf(1f, step)
+    return if (end - lastGridValue > eps) lastGridValue else null
+}
+
 internal fun stepSliderValue(
     rawValue: Float,
     valueRange: ClosedFloatingPointRange<Float>,
@@ -236,22 +254,19 @@ internal fun stepSliderValue(
 ): Float {
     val start = valueRange.start
     val end = valueRange.endInclusive
-    if (!start.isFinite() || !end.isFinite()) {
-        return when {
-            rawValue.isFinite() -> rawValue
-            start.isFinite() -> start
-            end.isFinite() -> end
-            else -> 0f
-        }
-    }
+    if (!start.isFinite() || !end.isFinite()) return fallbackInvalidSliderRange(rawValue, start, end)
     if (start >= end) return start
-    val safeRaw = if (rawValue.isFinite()) rawValue else start
-    val clamped = safeRaw.coerceIn(start, end)
+    val clamped = (if (rawValue.isFinite()) rawValue else start).coerceIn(start, end)
     if (!step.isFinite() || step <= 0f) return clamped
+    val lastGridStop = resolveNonDivisibleLastGridStop(start, end, step)
+    if (lastGridStop != null && clamped >= lastGridStop) {
+        val eps = 1e-5f * maxOf(1f, step)
+        val midpoint = lastGridStop + (end - lastGridStop) * 0.5f
+        return if (clamped >= midpoint - eps) end else lastGridStop
+    }
     val stepCount = (clamped - start) / step
     if (!stepCount.isFinite() || abs(stepCount) > Int.MAX_VALUE.toFloat()) return clamped
-    val steps = stepCount.roundToInt()
-    val stepped = start + steps * step
+    val stepped = start + stepCount.roundToInt() * step
     return if (stepped.isFinite()) stepped.coerceIn(start, end) else clamped
 }
 
@@ -285,6 +300,19 @@ internal fun resolveSliderDragFraction(
     return if (normalized.isFinite()) normalized.coerceIn(0f, 1f) else safeFallback
 }
 
+private fun resolveStepBackFromNonGridEnd(
+    current: Float,
+    effectiveDelta: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    step: Float
+): Float? {
+    if (!isValidSliderRange(valueRange) || !step.isFinite() || step <= 0f) return null
+    val eps = 1e-5f * maxOf(1f, step)
+    if (effectiveDelta >= 0f || abs(effectiveDelta) > step + eps) return null
+    val lastGridStop = resolveNonDivisibleLastGridStop(valueRange.start, valueRange.endInclusive, step) ?: return null
+    return if (current > lastGridStop + eps) lastGridStop else null
+}
+
 internal fun nudgeSliderValue(
     current: Float,
     delta: Float,
@@ -294,13 +322,15 @@ internal fun nudgeSliderValue(
     val safeCurrent = if (current.isFinite()) current else valueRange.start
     val safeDelta = if (delta.isFinite()) delta else 0f
     if (safeDelta == 0f) return stepSliderValue(safeCurrent, valueRange, step)
-    val effectiveDelta = if (step.isFinite() && step > 0f && abs(safeDelta) < step) {
+    val hasValidStep = step.isFinite() && step > 0f
+    val effectiveDelta = if (hasValidStep && abs(safeDelta) < step) {
         if (safeDelta > 0f) step else -step
     } else {
         safeDelta
     }
+    resolveStepBackFromNonGridEnd(safeCurrent, effectiveDelta, valueRange, step)?.let { return it }
     val snapped = stepSliderValue(safeCurrent + effectiveDelta, valueRange, step)
-    if (step.isFinite() && step > 0f && snapped == stepSliderValue(safeCurrent, valueRange, step)) {
+    if (hasValidStep && snapped == stepSliderValue(safeCurrent, valueRange, step)) {
         val fallbackStep = if (effectiveDelta > 0f) step else -step
         return stepSliderValue(safeCurrent + fallbackStep, valueRange, step)
     }

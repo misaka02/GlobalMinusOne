@@ -173,6 +173,7 @@ internal object WebDavSyncClient {
             return@withContext Result.failure(IllegalArgumentException("请先填写至少 6 位端到端解密口令"))
         }
         val primaryPath = config.remotePath.trim().ifBlank { DEFAULT_WEB_DAV_REMOTE_PATH }
+        val isPrimary = isSameWebDavSnapshotPath(config.serverUrl, targetUrl, effectivePath, primaryPath)
         runCatchingIo(targetUrl.host) {
             val (encrypted, validator) = downloadBoundedBytes(targetUrl, config)
             val plainZip = WebDavEncryptedArchiveCodec.decryptSnapshot(encrypted, config.encryptionPassphrase)
@@ -180,7 +181,7 @@ internal object WebDavSyncClient {
             WebDavDownloadPreview(
                 backup = preview,
                 remoteValidator = validator,
-                isPrimarySnapshot = effectivePath == primaryPath,
+                isPrimarySnapshot = isPrimary,
                 configGeneration = startGen
             )
         }.onSuccess {
@@ -191,6 +192,24 @@ internal object WebDavSyncClient {
             )
         }.onFailure { err ->
             CloudSyncErrorClassifier.logFailure(RuntimeLogCategory.WEBDAV, "PULL_FAIL", err)
+        }
+    }
+
+    internal fun isSameWebDavSnapshotPath(
+        serverUrl: String,
+        targetUrl: URL,
+        effectivePath: String,
+        primaryPath: String
+    ): Boolean {
+        val primaryUrl = WebDavEncryptedArchiveCodec.resolveWebDavRemoteFileUrl(
+            serverUrl,
+            primaryPath,
+            verifyDnsOnConnect = false
+        ).getOrNull()
+        return if (primaryUrl != null) {
+            canonicalWebDavUrlKey(targetUrl) == canonicalWebDavUrlKey(primaryUrl)
+        } else {
+            effectivePath.trim('/') == primaryPath.trim('/')
         }
     }
 

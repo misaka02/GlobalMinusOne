@@ -306,11 +306,19 @@ internal fun KeyboardCandidateOverlayLayer(
         modifier = modifier.onGloballyPositioned { coords ->
             val r = coords.boundsInWindow()
             val rect = IntRect(r.left.roundToInt(), r.top.roundToInt(), r.right.roundToInt(), r.bottom.roundToInt())
-            hostBoundsInWindow = rect
+            if (rect != hostBoundsInWindow) hostBoundsInWindow = rect
             val wPx = (rect.right - rect.left).coerceAtLeast(0)
             val hPx = (rect.bottom - rect.top).coerceAtLeast(0)
-            if (wPx > 0) host.hostWidthDp = with(density) { wPx.toDp().value }
-            if (hPx > 0) host.hostSafeVerticalWindowRangePx = (rect.top + safeTopPx) to (rect.bottom - safeBottomPx)
+            if (wPx > 0) {
+                val nextWidthDp = with(density) { wPx.toDp().value }
+                if (host.hostWidthDp != nextWidthDp) host.hostWidthDp = nextWidthDp
+            }
+            if (hPx > 0) {
+                val nextRange = (rect.top + safeTopPx) to (rect.bottom - safeBottomPx)
+                if (host.hostSafeVerticalWindowRangePx != nextRange) {
+                    host.hostSafeVerticalWindowRangePx = nextRange
+                }
+            }
         }
     ) {
         val measuredHostW = hostBoundsInWindow.right - hostBoundsInWindow.left

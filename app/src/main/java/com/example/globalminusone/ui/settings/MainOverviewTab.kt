@@ -386,10 +386,10 @@ private fun OverviewQuickFixChip(label: String, onClick: () -> Unit) {
     }
 }
 
-@NonRestartableComposable
 @Composable
 private fun OverviewDailyControlsCard(repository: MinusOneRepository) {
     val colors = GmoTheme.colors
+    val writeFeedback = rememberSettingsWriteFeedback(repository)
     val (layoutLocked, autoStartOnBoot) = repository.collectStateSlice {
         it.advancedConfig.layoutLocked to it.triggerConfig.autoStartOnBoot
     }.value
@@ -409,14 +409,28 @@ private fun OverviewDailyControlsCard(repository: MinusOneRepository) {
                 title = "锁定面板布局",
                 summary = "防止误删、拖动或修改卡片样式",
                 checked = layoutLocked,
-                onCheckedChange = repository::setLayoutLocked
+                onCheckedChange = { locked ->
+                    writeFeedback.reportIfFailed(
+                        saved = repository.setLayoutLocked(locked),
+                        defaultMessage = if (locked) {
+                            "锁定布局失败，请先保存或退出面板编辑态后重试"
+                        } else {
+                            "解锁布局失败，请检查存储状态后重试"
+                        }
+                    )
+                }
             )
             GmoHairlineDivider(Modifier.padding(horizontal = 16.dp), colors = colors)
             PreferenceSwitchItem(
                 title = "开机自动启动服务",
                 summary = "重启后自动恢复边缘触发与悬浮球",
                 checked = autoStartOnBoot,
-                onCheckedChange = { checked -> repository.updateTriggerConfig { it.copy(autoStartOnBoot = checked) } }
+                onCheckedChange = { checked ->
+                    writeFeedback.reportIfFailed(
+                        saved = repository.updateTriggerConfig { it.copy(autoStartOnBoot = checked) },
+                        defaultMessage = "保存开机自启设置失败，请重试"
+                    )
+                }
             )
         }
     }

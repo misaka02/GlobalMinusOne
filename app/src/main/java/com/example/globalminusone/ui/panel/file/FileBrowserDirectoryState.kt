@@ -44,7 +44,7 @@ internal class FileBrowserDirectoryState(
 
     suspend fun load(
         current: BrowserLocation?,
-        cached: (BrowserLocation) -> List<BrowserEntry>?,
+        cached: suspend (BrowserLocation) -> List<BrowserEntry>?,
         fresh: (BrowserLocation) -> Boolean,
         list: suspend (BrowserLocation) -> List<BrowserEntry>,
         invalidateCache: (BrowserLocation) -> Unit,

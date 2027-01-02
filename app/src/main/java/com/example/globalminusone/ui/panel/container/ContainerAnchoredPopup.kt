@@ -25,6 +25,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.Popup
@@ -40,7 +41,9 @@ import com.example.globalminusone.data.policy.containerPopupWidthDp
 import com.example.globalminusone.data.style.ThemeStyleResolver
 import com.example.globalminusone.ui.motion.MotionTokens
 import com.example.globalminusone.ui.motion.blockClosingTouches
+import kotlin.coroutines.resume
 import kotlin.math.roundToInt
+import kotlinx.coroutines.suspendCancellableCoroutine
 import com.example.globalminusone.ui.panel.keyboard.KeyboardCandidateOverlayHostBox
 import com.example.globalminusone.ui.panel.cards.LocalAppMenuEnvironment
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
@@ -66,6 +69,78 @@ import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.gesture.rememberContainerScrollRoute
 import com.example.globalminusone.ui.panel.layout.resolveTransitionCompositingStrategy
 import com.example.globalminusone.ui.panel.gesture.strictPanelBackgroundTap
+
+internal fun resolveInitialPortalOriginReady(usePortalWindow: Boolean): Boolean = !usePortalWindow
+
+internal fun resolveFallbackPortalOrigin(
+    isAttached: Boolean,
+    viewOrigin: IntOffset,
+    fallbackOrigin: IntOffset?,
+    imeLeftInsetPx: Int = 0,
+    imeTopInsetPx: Int = 0
+): IntOffset? = when {
+    isAttached -> IntOffset(
+        viewOrigin.x + imeLeftInsetPx.coerceAtLeast(0),
+        viewOrigin.y + imeTopInsetPx.coerceAtLeast(0)
+    )
+    fallbackOrigin != null -> fallbackOrigin
+    else -> null
+}
+
+/**
+ * Resolves the portal window origin after [delayMs] if `onGloballyPositioned` has not yet reported
+ * a valid coordinate. When the host view is not yet attached and no [fallbackOrigin] exists, waits
+ * for [awaitAttach] instead of exiting permanently or flashing at `(0, 0)`.
+ */
+internal suspend fun resolvePortalOriginAfterTimeout(
+    delayMs: Long,
+    isReady: () -> Boolean,
+    isAttached: () -> Boolean,
+    readViewOrigin: () -> IntOffset,
+    fallbackOrigin: IntOffset?,
+    readImeLeftInsetPx: () -> Int,
+    readImeTopInsetPx: () -> Int,
+    awaitAttach: suspend () -> Unit,
+    onResolved: (IntOffset) -> Unit
+) {
+    if (delayMs > 0L) kotlinx.coroutines.delay(delayMs)
+    while (!isReady()) {
+        val attached = isAttached()
+        val viewOrigin = if (attached) readViewOrigin() else IntOffset.Zero
+        val resolved = resolveFallbackPortalOrigin(
+            isAttached = attached,
+            viewOrigin = viewOrigin,
+            fallbackOrigin = fallbackOrigin,
+            imeLeftInsetPx = readImeLeftInsetPx(),
+            imeTopInsetPx = readImeTopInsetPx()
+        )
+        if (resolved != null) {
+            onResolved(resolved)
+            return
+        }
+        awaitAttach()
+    }
+}
+
+private suspend fun android.view.View.awaitAttachedToWindow() {
+    if (isAttachedToWindow) return
+    suspendCancellableCoroutine<Unit> { cont ->
+        val listener = object : android.view.View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: android.view.View) {
+                v.removeOnAttachStateChangeListener(this)
+                if (cont.isActive) cont.resume(Unit)
+            }
+
+            override fun onViewDetachedFromWindow(v: android.view.View) = Unit
+        }
+        addOnAttachStateChangeListener(listener)
+        cont.invokeOnCancellation { removeOnAttachStateChangeListener(listener) }
+        if (isAttachedToWindow) {
+            removeOnAttachStateChangeListener(listener)
+            if (cont.isActive) cont.resume(Unit)
+        }
+    }
+}
 
 private class FolderPopupPlacement {
     var position: IntOffset? = null
@@ -211,6 +286,8 @@ internal fun ContainerAnchoredPopup(
                 onDismissAnimationEnd = onDismissAnimationEnd,
                 usePortalWindow = false,
                 fallbackOrigin = IntOffset(windowLeft, windowTop),
+                hostVisibleFrame = visible,
+                hostWindowSize = IntSize(hostWidth, hostHeight),
                 overlay = overlay,
                 header = header,
                 content = content
@@ -237,23 +314,34 @@ private fun ContainerAnchoredPopupBody(
     gridColumns: Int,
     onDismissAnimationEnd: () -> Unit,
     usePortalWindow: Boolean,
-    fallbackOrigin: IntOffset = IntOffset.Zero,
+    fallbackOrigin: IntOffset? = null,
+    hostVisibleFrame: Rect? = null,
+    hostWindowSize: IntSize? = null,
     overlay: @Composable () -> Unit,
     header: @Composable () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val view = LocalView.current
     val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
     val animMs = LocalPanelPalette.current.themeConfig.resolvedContainerPopupMs()
     val panelBounds = LocalContainerPresentation.current?.panelBounds
     WindowInsets.ime.getBottom(density)
-    val visible = visibleFrameInWindow(view)
+    val latestImeLeftPx by rememberUpdatedState(WindowInsets.ime.getLeft(density, layoutDirection))
+    val latestImeTopPx by rememberUpdatedState(WindowInsets.ime.getTop(density))
+    val visible = hostVisibleFrame ?: visibleFrameInWindow(view)
     val gap = with(density) { 8.dp.roundToPx() }
     val metrics = view.resources.displayMetrics
+    val resolvedRootWidth = hostWindowSize?.width?.takeIf { it > 0 }
+        ?: view.rootView.width.takeIf { it > 0 }
+        ?: metrics.widthPixels
+    val resolvedRootHeight = hostWindowSize?.height?.takeIf { it > 0 }
+        ?: view.rootView.height.takeIf { it > 0 }
+        ?: metrics.heightPixels
     val bounds = containerPopupBounds(
         visible.left, visible.top, visible.right, visible.bottom,
-        view.rootView.width.takeIf { it > 0 } ?: metrics.widthPixels,
-        view.rootView.height.takeIf { it > 0 } ?: metrics.heightPixels,
+        resolvedRootWidth,
+        resolvedRootHeight,
         metrics.widthPixels, metrics.heightPixels, gap
     )
     val preferredWidthPx = bounds.right - bounds.left
@@ -277,24 +365,40 @@ private fun ContainerAnchoredPopupBody(
     val placement = remember(item.id) { FolderPopupPlacement() }
     val initialPortalOrigin = remember(item.id, usePortalWindow, fallbackOrigin) {
         if (!usePortalWindow) {
-            fallbackOrigin
+            fallbackOrigin ?: IntOffset.Zero
         } else {
             val loc = IntArray(2)
-            view.getLocationInWindow(loc)
+            if (view.isAttachedToWindow) view.getLocationInWindow(loc)
             IntOffset(loc[0], loc[1])
         }
     }
     val portalOriginState = remember(item.id, usePortalWindow) { mutableStateOf(initialPortalOrigin) }
-    val portalOriginReady = remember(item.id, usePortalWindow) { mutableStateOf(!usePortalWindow) }
+    val portalOriginReady = remember(item.id, usePortalWindow) {
+        mutableStateOf(resolveInitialPortalOriginReady(usePortalWindow))
+    }
     val progress = remember(item.id) { Animatable(if (animMs <= 0) 1f else 0.24f) }
     val latestOnDismissAnimationEnd by rememberUpdatedState(onDismissAnimationEnd)
 
-    LaunchedEffect(item.id, usePortalWindow, expanded) {
+    LaunchedEffect(item.id, usePortalWindow, expanded, portalOriginReady.value) {
         if (usePortalWindow && expanded && !portalOriginReady.value) {
-            kotlinx.coroutines.delay(PORTAL_ORIGIN_FALLBACK_DELAY_MS)
-            if (!portalOriginReady.value) {
-                portalOriginReady.value = true
-            }
+            resolvePortalOriginAfterTimeout(
+                delayMs = PORTAL_ORIGIN_FALLBACK_DELAY_MS,
+                isReady = { portalOriginReady.value },
+                isAttached = { view.isAttachedToWindow },
+                readViewOrigin = {
+                    val loc = IntArray(2)
+                    view.getLocationInWindow(loc)
+                    IntOffset(loc[0], loc[1])
+                },
+                fallbackOrigin = fallbackOrigin,
+                readImeLeftInsetPx = { latestImeLeftPx },
+                readImeTopInsetPx = { latestImeTopPx },
+                awaitAttach = { view.awaitAttachedToWindow() },
+                onResolved = { resolved ->
+                    portalOriginState.value = resolved
+                    portalOriginReady.value = true
+                }
+            )
         }
     }
 
@@ -352,6 +456,7 @@ private fun ContainerAnchoredPopupBody(
                 Modifier
                     .fillMaxSize()
                     .drawBehind {
+                        if (!portalOriginReady.value) return@drawBehind
                         val a = 0.14f * progress.value.coerceIn(0f, 1f)
                         if (a > 0f) drawRect(Color.Black.copy(alpha = a))
                     }
@@ -445,7 +550,7 @@ private fun ContainerAnchoredPopupBody(
                     placement.translationToAnchorX = 0f
                     placement.translationToAnchorY = 0f
                 }
-                val origin = if (usePortalWindow) portalOriginState.value else fallbackOrigin
+                val origin = if (usePortalWindow) portalOriginState.value else (fallbackOrigin ?: IntOffset.Zero)
                 layout(constraints.maxWidth, constraints.maxHeight) {
                     folder.place(stable.x - origin.x, stable.y - origin.y)
                 }

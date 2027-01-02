@@ -111,6 +111,22 @@ internal fun applyEdgeTriggerGestureExclusion(view: EdgeTriggerView, host: EdgeT
     ViewCompat.setSystemGestureExclusionRects(view, exclusion)
 }
 
+internal fun shouldRefreshEdgeTriggerWindowLayout(
+    current: EdgeTriggerWindowLayout?,
+    target: EdgeTriggerWindowLayout
+): Boolean = current == null ||
+    current.width != target.width ||
+    current.height != target.height ||
+    current.x != target.x ||
+    current.y != target.y
+
+internal fun resolveEdgeTriggerWindowGravity(position: TriggerPosition): Int = when (position) {
+    TriggerPosition.LEFT, TriggerPosition.RIGHT -> Gravity.LEFT or Gravity.TOP
+    TriggerPosition.TOP -> Gravity.LEFT or Gravity.TOP
+    TriggerPosition.BOTTOM -> Gravity.LEFT or Gravity.BOTTOM
+    TriggerPosition.BOTH -> throw IllegalArgumentException("BOTH is handled as separate LEFT and RIGHT triggers")
+}
+
 internal fun refreshEdgeTriggerImeLayout(
     view: EdgeTriggerView,
     host: EdgeTriggerHost,
@@ -122,12 +138,16 @@ internal fun refreshEdgeTriggerImeLayout(
     val (screenWidth, screenHeight) = host.getScreenSize()
     val target = host.getTriggerLayoutParams(position, screenWidth, screenHeight, config, callbackInsets)
     val currentLp = view.layoutParams as? WindowManager.LayoutParams
-    if (currentLp?.x != target.x || currentLp.y != target.y || currentLp.height != target.height) {
+    val currentLayout = currentLp?.let { EdgeTriggerWindowLayout(it.width, it.height, it.x, it.y) }
+    val targetLayout = EdgeTriggerWindowLayout(target.width, target.height, target.x, target.y)
+    if (shouldRefreshEdgeTriggerWindowLayout(currentLayout, targetLayout)) {
         view.scheduleImeLayoutRefresh {
             if (!view.isAttachedToWindow) return@scheduleImeLayoutRefresh
             val (width, height) = host.getScreenSize()
+            val liveInsets = ViewCompat.getRootWindowInsets(view)
+                ?: if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) null else callbackInsets
             val latest = host.getTriggerLayoutParams(
-                position, width, height, host.triggerConfig, callbackInsets
+                position, width, height, host.triggerConfig, liveInsets
             )
             val failure = runCatching { host.updateTriggerLayout(view, latest) }.exceptionOrNull()
             if (failure is Error) throw failure
@@ -287,12 +307,7 @@ internal fun buildEdgeTriggerWindowLayoutParams(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
-        gravity = when (position) {
-            TriggerPosition.LEFT, TriggerPosition.RIGHT -> Gravity.LEFT or Gravity.TOP
-            TriggerPosition.TOP -> Gravity.START or Gravity.TOP
-            TriggerPosition.BOTTOM -> Gravity.START or Gravity.BOTTOM
-            TriggerPosition.BOTH -> throw IllegalArgumentException("BOTH is handled as separate LEFT and RIGHT triggers")
-        }
+        gravity = resolveEdgeTriggerWindowGravity(position)
         x = layout.x
         y = layout.y
     }

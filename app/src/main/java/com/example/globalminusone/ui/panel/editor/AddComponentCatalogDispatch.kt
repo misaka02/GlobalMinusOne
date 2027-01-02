@@ -185,20 +185,22 @@ private fun handleAddSubPanelEntry(context: Context, host: AddCatalogHost) {
         host.onOpenSubPage("SUB_PANEL_ENTRY")
         return
     }
-    val createdSubPanel = host.repository.createSubPanel("子面板")
-    if (createdSubPanel == null) {
-        Toast.makeText(context, "编辑未解锁或已达子面板上限", Toast.LENGTH_SHORT).show()
-        return
-    }
-    val item = ComponentItem(
-        type = ComponentType.SUB_PANEL_ENTRY,
-        title = createdSubPanel.name,
-        subPanelId = createdSubPanel.id,
-        w = ComponentType.SUB_PANEL_ENTRY.defaultW,
-        h = ComponentType.SUB_PANEL_ENTRY.defaultH
+    var createdSubPanel: com.example.globalminusone.data.operations.SubPanelConfig? = null
+    val ok = createSubPanelAndPlaceEntry(
+        repository = host.repository,
+        create = { host.repository.createSubPanel("子面板").also { createdSubPanel = it } },
+        successMessage = { "已添加子面板「${it.name}」" },
+        onAddEntry = host.onAddAndDismiss,
+        onRollbackFailed = { orphan ->
+            Toast.makeText(
+                context,
+                "添加入口失败，且新建子面板「${orphan.name}」未能自动清理，请手动检查",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     )
-    if (!host.onAddAndDismiss(item, "已添加子面板「${createdSubPanel.name}」")) {
-        host.repository.deleteSubPanel(createdSubPanel.id)
+    if (!ok && createdSubPanel == null) {
+        Toast.makeText(context, "编辑未解锁或已达子面板上限", Toast.LENGTH_SHORT).show()
     }
 }
 
@@ -209,10 +211,8 @@ private fun requestImageOrCube(context: Context, host: AddCatalogHost, launchCub
         return
     }
     val page = latest.pages.firstOrNull { it.id == host.targetPageId } ?: return
-    host.folderReturn?.clear()
-    host.onDismiss()
     if (launchCube) {
-        context.activityEntryRequestsOrNull()?.openPhotoCubePicker(
+        val launched = context.activityEntryRequestsOrNull()?.openPhotoCubePicker(
             PhotoCubePickerRequest(
                 pageId = page.id,
                 containerId = host.targetContainerId,
@@ -220,8 +220,16 @@ private fun requestImageOrCube(context: Context, host: AddCatalogHost, launchCub
                 targetGridCol = host.targetGridCell?.first,
                 targetGridRow = host.targetGridCell?.second
             )
-        )
+        ) == true
+        if (launched) {
+            host.folderReturn?.clear()
+            host.onDismiss()
+        } else {
+            Toast.makeText(context, "无法打开图片魔方选择器", Toast.LENGTH_SHORT).show()
+        }
     } else {
+        host.folderReturn?.clear()
+        host.onDismiss()
         PanelFileBrowser.requestImage(
             context,
             page.id,

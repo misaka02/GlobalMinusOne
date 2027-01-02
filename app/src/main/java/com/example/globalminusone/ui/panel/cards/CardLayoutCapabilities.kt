@@ -39,7 +39,7 @@ internal interface CardLayoutActions {
         widthDp: Float, stepYDp: Float, iconColumns: Int, fontScale: Float): Boolean
     fun placeActionInContainerGrid(pageIndex: Int, containerId: String, movedId: String, targetCol: Int, targetRow: Int, iconColumns: Int): Boolean
     fun compactContainerGridPlacements(pageIndex: Int, containerId: String, widthDp: Float, stepYDp: Float, iconColumns: Int): Boolean
-    fun moveComponentOrderInLinearPage(pageIndex: Int, componentId: String, moveUp: Boolean) {}
+    fun moveComponentOrderInLinearPage(pageIndex: Int, componentId: String, moveUp: Boolean): Boolean = false
     fun updateThemeConfig(transform: (ThemeConfig) -> ThemeConfig): Boolean = false
 }
 
@@ -149,12 +149,12 @@ internal fun cardLayoutActions(repository: MinusOneRepository): CardLayoutAction
             val pageId = repository.state.value.pages.getOrNull(pageIndex)?.id ?: return false
             return repository.tryRemoveComponent(pageId, componentId) == LayoutMutationResult.APPLIED
         }
-        override fun clearContainerActions(pageIndex: Int, containerId: String) = repository.tryClearContainerActions(pageIndex, containerId)
+        override fun clearContainerActions(pageIndex: Int, containerId: String) = repository.tryClearContainerChildren(pageIndex, containerId)
         override fun transferComponent(sourcePageId: String, componentId: String, targetPageId: String, targetContainerId: String?, copy: Boolean) = repository.transferComponent(sourcePageId, componentId, targetPageId, targetContainerId, copy)
         override fun placeChildInContainerGrid(pageIndex: Int, containerId: String, movedId: String, targetCol: Int, targetRow: Int, widthDp: Float, stepYDp: Float, iconColumns: Int, fontScale: Float) = repository.placeChildInContainerGrid(pageIndex, containerId, movedId, targetCol, targetRow, widthDp, stepYDp, iconColumns, fontScale)
         override fun placeActionInContainerGrid(pageIndex: Int, containerId: String, movedId: String, targetCol: Int, targetRow: Int, iconColumns: Int) = repository.placeActionInContainerGrid(pageIndex, containerId, movedId, targetCol, targetRow, iconColumns)
         override fun compactContainerGridPlacements(pageIndex: Int, containerId: String, widthDp: Float, stepYDp: Float, iconColumns: Int) = repository.compactContainerGridPlacements(pageIndex, containerId, widthDp, stepYDp, iconColumns)
-        override fun moveComponentOrderInLinearPage(pageIndex: Int, componentId: String, moveUp: Boolean) =
+        override fun moveComponentOrderInLinearPage(pageIndex: Int, componentId: String, moveUp: Boolean): Boolean =
             repository.moveComponentOrderInLinearPage(pageIndex, componentId, moveUp)
         override fun updateThemeConfig(transform: (ThemeConfig) -> ThemeConfig) = repository.updateThemeConfig(transform)
     }

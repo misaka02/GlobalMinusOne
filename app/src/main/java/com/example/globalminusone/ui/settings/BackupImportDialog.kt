@@ -220,11 +220,28 @@ internal fun BackupRestoreOptionsDialog(
         fullReplace = fullReplace
     )
     var pendingFullReplaceSelection by remember(backup) { mutableStateOf<BackupImportSelection?>(null) }
+    var fullReplaceConfirmNonce by remember(backup) { mutableLongStateOf(0L) }
+    LaunchedEffect(restoreAllowed) {
+        if (!restoreAllowed) pendingFullReplaceSelection = null
+    }
+    val showSameFormFactorGeometryChoice = compatibilityIssues.isNotEmpty() && !showCrossFormFactorCard
+    val effectiveApplySourceGeometry = resolveEffectiveBackupGeometryFlag(
+        showCrossFormFactorCard = showCrossFormFactorCard,
+        crossMode = crossMode,
+        applySourceGeometry = applySourceGeometry,
+        importThemeAndPanel = fullReplace || importTheme,
+        allowExplicitGeometryWithoutTheme = showSameFormFactorGeometryChoice && userOverrodeGeometry
+    )
 
     WorkspaceDialogFrame(
         title = "确认导入备份",
         subtitle = dialogCopy.subtitle,
-        onDismiss = { if (!busy) onDismiss() },
+        onDismiss = {
+            if (!busy) {
+                pendingFullReplaceSelection = null
+                onDismiss()
+            }
+        },
         dismissOnClickOutside = !busy,
         confirmButton = {
             val hasSelectedModules = fullReplace || importTheme || importTriggers ||
@@ -241,10 +258,10 @@ internal fun BackupRestoreOptionsDialog(
                             importBrowserData = hasBrowserModule,
                             importProfiles = hasProfilesModule,
                             importCustomCards = hasCustomCards,
-                            includeCustomCardStorage = hasCustomCards && hasCustomCardStorage,
+                            includeCustomCardStorage = hasCustomCards && hasCustomCardStorage && includeCustomCardStorage,
                             selectedPageIds = if (isSettingsOnly) emptySet() else incoming.pages.map { it.id }.toSet(),
                             pageImportMode = if (isSettingsOnly) PageImportMode.APPEND else PageImportMode.REPLACE_ALL,
-                            applySourcePanelGeometry = applySourceGeometry,
+                            applySourcePanelGeometry = effectiveApplySourceGeometry,
                             restoreFullUserData = backup.payload.isFullBackupExport(),
                             importCompanionSettings = hasCompanionModule,
                             importAiSessions = hasAiSessionsModule,
@@ -263,7 +280,7 @@ internal fun BackupRestoreOptionsDialog(
                             includeCustomCardStorage = hasCustomCards && importCustomCards && includeCustomCardStorage,
                             selectedPageIds = effectivePageIds,
                             pageImportMode = resolveEffectiveCustomPageImportMode(isSettingsOnly, effectivePageIds, pageImportMode),
-                            applySourcePanelGeometry = applySourceGeometry,
+                            applySourcePanelGeometry = effectiveApplySourceGeometry,
                             restoreFullUserData = false,
                             importCompanionSettings = hasCompanionModule && importCompanion,
                             importAiSessions = hasAiSessionsModule && importAiSessions,
@@ -272,11 +289,21 @@ internal fun BackupRestoreOptionsDialog(
                             skipInvalidWidgets = skipInvalidWidgets && missingApps.invalidWidgetCount > 0
                         )
                     }
-                    if (isDestructiveBackupPageReplace(isSettingsOnly, sel)) pendingFullReplaceSelection = sel else onConfirm(sel)
+                    if (isDestructiveBackupPageReplace(isSettingsOnly, sel)) {
+                        fullReplaceConfirmNonce += 1L
+                        pendingFullReplaceSelection = sel
+                    } else {
+                        onConfirm(sel)
+                    }
                 }
             ) { Text(if (busy) "导入中…" else dialogCopy.confirmButtonLabel) }
         },
-        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("取消") } }
+        dismissButton = {
+            TextButton(enabled = !busy, onClick = {
+                pendingFullReplaceSelection = null
+                onDismiss()
+            }) { Text("取消") }
+        }
     ) {
         Column(
             Modifier.heightIn(max = 390.dp).verticalScroll(rememberScrollState()),
@@ -334,7 +361,7 @@ internal fun BackupRestoreOptionsDialog(
                     )
                 }
 
-                if (compatibilityIssues.isNotEmpty() && !showCrossFormFactorCard) {
+                if (showSameFormFactorGeometryChoice) {
                     val amber = resolveGmoAccentTokens(GmoAccentPreset.AMBER, isDark = colors.isDark)
                     Surface(
                         shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
@@ -356,7 +383,7 @@ internal fun BackupRestoreOptionsDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             com.example.globalminusone.ui.shared.GmoRadioButton(
-                                selected = !applySourceGeometry,
+                                selected = !effectiveApplySourceGeometry,
                                 enabled = !busy,
                                 onClick = {
                                     applySourceGeometry = false
@@ -373,7 +400,7 @@ internal fun BackupRestoreOptionsDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             com.example.globalminusone.ui.shared.GmoRadioButton(
-                                selected = applySourceGeometry,
+                                selected = effectiveApplySourceGeometry,
                                 enabled = !busy,
                                 onClick = {
                                     applySourceGeometry = true
@@ -385,10 +412,21 @@ internal fun BackupRestoreOptionsDialog(
                     }
                 }
 
+                if (fullReplace && hasCustomCards && hasCustomCardStorage) {
+                    ModuleCheckbox(
+                        "同时恢复自定义卡片私有存储数据（取消勾选可仅导入卡片包、保留空白或本机数据）",
+                        includeCustomCardStorage,
+                        enabled = !busy
+                    ) { includeCustomCardStorage = it }
+                }
+
                 if (!fullReplace) {
                     GmoHairlineDivider(colors = colors)
                     Text("导入模块", style = MaterialTheme.typography.labelMedium, color = colors.accentText)
-                    ModuleCheckbox("主题外观与面板风格", importTheme, enabled = !busy) { importTheme = it }
+                    ModuleCheckbox("主题外观与面板风格", importTheme, enabled = !busy) { checked ->
+                        importTheme = checked
+                        if (!checked) userOverrodeGeometry = false
+                    }
                     ModuleCheckbox("边缘手势区与悬浮球配置", importTriggers, enabled = !busy) { importTriggers = it }
                     if (hasBrowserModule) {
                         ModuleCheckbox("浏览器书签 / 历史 / 设置", importBrowser, enabled = !busy) { importBrowser = it }
@@ -481,10 +519,14 @@ internal fun BackupRestoreOptionsDialog(
                 message = "此操作将用备份中的 ${sel.selectedPageIds.size} 个页面替换您当前面板的现有页面布局，建议提前备份当前配置。",
                 confirmLabel = "确认替换导入",
                 destructive = true,
-                onConfirm = { onConfirm(sel) }
+                onConfirm = {
+                    pendingFullReplaceSelection = null
+                    onConfirm(sel)
+                },
+                instanceKey = fullReplaceConfirmNonce
             ),
             busy = busy,
-            onDismiss = { pendingFullReplaceSelection = null }
+            onDismiss = { if (!busy) pendingFullReplaceSelection = null }
         )
     }
 }
@@ -535,6 +577,22 @@ internal fun isDestructiveBackupPageReplace(
     selection.pageImportMode == PageImportMode.REPLACE_ALL
 
 internal fun resolveInitialBackupGeometryFlag(defaultPageAppendOnly: Boolean): Boolean = !defaultPageAppendOnly
+
+internal fun resolveEffectiveBackupGeometryFlag(
+    showCrossFormFactorCard: Boolean,
+    crossMode: BackupCrossFormFactorMode,
+    applySourceGeometry: Boolean,
+    importThemeAndPanel: Boolean,
+    allowExplicitGeometryWithoutTheme: Boolean = false
+): Boolean = if (showCrossFormFactorCard) {
+    when (crossMode) {
+        BackupCrossFormFactorMode.CONTENT_ONLY_KEEP_HOST_LAYOUT -> false
+        BackupCrossFormFactorMode.SMART_ADAPT -> false
+        BackupCrossFormFactorMode.EXACT_CLONE -> importThemeAndPanel
+    }
+} else {
+    applySourceGeometry && (importThemeAndPanel || allowExplicitGeometryWithoutTheme)
+}
 
 internal fun resolveModeSwitchGeometryFlag(
     switchingToFullReplace: Boolean,

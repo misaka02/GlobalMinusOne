@@ -2,11 +2,14 @@ package com.example.globalminusone.data.storage
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Handler
+import android.os.Looper
 import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.style.GmoAccentPreset
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -15,6 +18,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * Reactive single-source persistence store for app-wide UI chrome appearance preferences
@@ -132,6 +138,36 @@ object UiAppearanceStore {
         }.getOrDefault(GmoAccentPreset.DEFAULT)
         _accentPreset.value = resolved
         resolved
+    }
+
+    private val persistExecutor = ThreadPoolExecutor(1, 1, 30L, TimeUnit.SECONDS, LinkedBlockingQueue()) { r ->
+        Thread(r, "gmo-ui-appearance-io").apply { isDaemon = true }
+    }.apply { allowCoreThreadTimeOut(true) }
+
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+    /**
+     * Persists [preset] on a dedicated single-threaded IO executor in strict FIFO order without
+     * blocking the Main thread on `SharedPreferences.Editor.commit()` or [ioLock].
+     */
+    fun enqueueAccentPreset(
+        context: Context,
+        preset: GmoAccentPreset,
+        onDoneMain: (Boolean) -> Unit = {}
+    ) {
+        val appCtx = context.applicationContext ?: context
+        persistExecutor.execute {
+            val saved = setAccentPreset(appCtx, preset)
+            mainHandler.post { onDoneMain(saved) }
+        }
+    }
+
+    suspend fun setAccentPresetAsync(
+        context: Context,
+        preset: GmoAccentPreset,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ): Boolean = withContext(ioDispatcher) {
+        setAccentPreset(context.applicationContext ?: context, preset)
     }
 
     fun setAccentPreset(context: Context, preset: GmoAccentPreset): Boolean = synchronized(ioLock) {

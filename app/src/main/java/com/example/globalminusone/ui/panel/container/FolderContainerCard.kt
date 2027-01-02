@@ -439,9 +439,12 @@ internal fun FolderContainerContent(
                                         onDismiss = { popupState.childTransferId = null }
                                     ) { targetPageId, targetContainerId ->
                                         val saved = layoutActions.transferComponent(liveSourcePageId, targetChildId, targetPageId, targetContainerId, copy = false)
-                                        if (!saved) android.widget.Toast.makeText(context, "布局已锁定或目标已失效", android.widget.Toast.LENGTH_SHORT).show()
-                                        else android.widget.Toast.makeText(context, "已移动到所选位置", android.widget.Toast.LENGTH_SHORT).show()
-                                        popupState.childTransferId = null
+                                        if (!saved) {
+                                            android.widget.Toast.makeText(context, "布局已锁定或目标已失效", android.widget.Toast.LENGTH_SHORT).show()
+                                        } else {
+                                            android.widget.Toast.makeText(context, "已移动到所选位置", android.widget.Toast.LENGTH_SHORT).show()
+                                            popupState.childTransferId = null
+                                        }
                                     }
                                 }
                             }
@@ -524,7 +527,7 @@ internal fun FolderContainerContent(
                     }) else null,
                     onInlineGridChange = if (containerAccessible && layoutActions != null && item.containerLayout == ContainerLayoutType.GRID) { col, iconSz, gap, rowGap ->
                         val targetPage = resolveLiveEffectivePageIndex(layoutActions.current.pages, liveSourcePageId, effectivePageIndex, item.id)
-                        if (targetPage >= 0) {
+                        val saved = if (targetPage >= 0) {
                             layoutActions.updateComponentByPageId(liveSourcePageId, targetPage, item.id) { comp ->
                                 comp.copy(
                                     containerColumns = col ?: comp.containerColumns,
@@ -534,6 +537,11 @@ internal fun FolderContainerContent(
                                     containerRowGapDp = rowGap ?: comp.containerRowGapDp
                                 )
                             }
+                        } else {
+                            false
+                        }
+                        if (!saved) {
+                            android.widget.Toast.makeText(context, "布局已锁定或目标已失效，未保存文件夹排布", android.widget.Toast.LENGTH_SHORT).show()
                         }
                     } else null,
                     selectedChild = selectedChild,

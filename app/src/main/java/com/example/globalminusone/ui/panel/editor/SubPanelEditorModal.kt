@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,6 +23,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.NonRestartableComposable
@@ -102,27 +104,56 @@ internal fun captureSubPanelGlobalAnimation(
     subPanelTransitionStyle = theme.moduleAnimations.subPanelTransitionStyle
 )
 
+internal enum class SubPanelDismissOutcome {
+    CLOSE_IMMEDIATELY,
+    PROMPT_UNSAVED
+}
+
+internal fun resolveSubPanelDismissOutcome(hasChanges: Boolean): SubPanelDismissOutcome =
+    if (hasChanges) SubPanelDismissOutcome.PROMPT_UNSAVED else SubPanelDismissOutcome.CLOSE_IMMEDIATELY
+
 internal fun revertSubPanelEditorState(
     repository: MinusOneRepository,
     subPanelId: String,
     initialSubPanelSnapshot: SubPanelConfig,
-    initialAnimSnapshot: SubPanelGlobalAnimationSnapshot
+    initialAnimSnapshot: SubPanelGlobalAnimationSnapshot,
+    initialOwnedPages: List<PageConfig>? = null
 ): Boolean {
-    val subReverted = repository.revertSubPanelSnapshot(subPanelId, initialSubPanelSnapshot)
     val currentAnim = captureSubPanelGlobalAnimation(repository.state.value.themeConfig)
-    val animReverted = if (currentAnim != initialAnimSnapshot) {
-        repository.updateThemeConfig { cfg ->
-            cfg.copy(
-                moduleAnimations = cfg.moduleAnimations.copy(
-                    subPanelDurationMs = initialAnimSnapshot.subPanelDurationMs,
-                    subPanelTransitionStyle = initialAnimSnapshot.subPanelTransitionStyle
+    val animTransform: ((com.example.globalminusone.data.ThemeConfig) -> com.example.globalminusone.data.ThemeConfig)? =
+        if (currentAnim != initialAnimSnapshot) {
+            { cfg ->
+                cfg.copy(
+                    moduleAnimations = cfg.moduleAnimations.copy(
+                        subPanelDurationMs = initialAnimSnapshot.subPanelDurationMs,
+                        subPanelTransitionStyle = initialAnimSnapshot.subPanelTransitionStyle
+                    )
                 )
-            )
+            }
+        } else {
+            null
         }
+    return if (initialOwnedPages != null) {
+        repository.revertSubPanelWithPagesSnapshot(
+            subPanelId = subPanelId,
+            snapshot = initialSubPanelSnapshot,
+            ownedPagesSnapshot = initialOwnedPages,
+            themeTransform = animTransform
+        )
     } else {
-        true
+        repository.revertSubPanelSnapshotWithTheme(
+            subPanelId = subPanelId,
+            snapshot = initialSubPanelSnapshot,
+            themeTransform = animTransform
+        )
     }
-    return subReverted && animReverted
+}
+
+internal fun reportSubPanelWriteFailure(context: android.content.Context, ok: Boolean, actionLabel: String = "保存子面板设置"): Boolean {
+    if (!ok) {
+        Toast.makeText(context, "${actionLabel}失败，请检查布局锁定或目标状态", Toast.LENGTH_SHORT).show()
+    }
+    return ok
 }
 
 /** Configures an isolated sub-panel inside a peekable inspector sheet. */
@@ -134,12 +165,14 @@ internal fun SubPanelEditorModal(
     repository: MinusOneRepository,
     onSelectPage: (Int) -> Unit,
     onDeleteSubPanel: () -> Unit,
+    onRegisterDismissHandler: (((() -> Unit)?) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val palette = LocalPanelPalette.current
     val tokens = currentPanelOverlayTokens(palette)
     val colors = GmoTheme.colors
     val initialSnapshot = remember(subPanel.id) { subPanel }
+    val initialOwnedPages = remember(subPanel.id) { ownedPages.map { it.second } }
     val initialAnimSnapshot = remember(subPanel.id) {
         captureSubPanelGlobalAnimation(repository.state.value.themeConfig)
     }
@@ -149,9 +182,11 @@ internal fun SubPanelEditorModal(
     val reconciledInitial = remember(initialSnapshot, ownedPages) {
         reconcileSubPanelPageRefs(initialSnapshot, ownedPages.map { it.second })
     }
-    val hasChanges = subPanel != reconciledInitial || currentAnimSnapshot != initialAnimSnapshot
+    val pagesChanged = ownedPages.map { it.second } != initialOwnedPages
+    val hasChanges = subPanel != reconciledInitial || currentAnimSnapshot != initialAnimSnapshot || pagesChanged
     var name by remember(subPanel.id) { mutableStateOf(subPanel.name) }
     var confirmDelete by remember(subPanel.id) { mutableStateOf(false) }
+    var showUnsavedConfirm by remember(subPanel.id) { mutableStateOf(false) }
     var pendingDeletePageId by remember(subPanel.id) { mutableStateOf<String?>(null) }
     val pendingDeletePage = pendingDeletePageId?.let { id -> ownedPages.firstOrNull { it.second.id == id }?.second }
     var showSaveTemplateDialog by remember(subPanel.id) { mutableStateOf(false) }
@@ -161,28 +196,50 @@ internal fun SubPanelEditorModal(
     val suppressAnimDisposeCommit = remember(subPanel.id) { BooleanArray(1) }
     val subPanelLibrarySize by repository.collectStateSlice { it.subPanelLibrary.size }
     val context = LocalContext.current
+    val mutateSubPanelChecked = rememberCheckedSubPanelMutator(context, repository, subPanel.id)
 
     ClearStaleDeletePageTargetEffect(pendingDeletePageId, pendingDeletePage) { pendingDeletePageId = null }
 
-    val handleDismiss: () -> Unit = {
-        ensureSubPanelNonEmptyName(repository, subPanel.id, name)
+    val handleSaveAndDismiss: () -> Unit = {
+        if (!ensureSubPanelNonEmptyName(context, repository, subPanel.id, name)) {
+            name = subPanel.name
+        }
         onDismiss()
     }
+    val handleRequestDismiss: () -> Unit = {
+        when (resolveSubPanelDismissOutcome(hasChanges)) {
+            SubPanelDismissOutcome.CLOSE_IMMEDIATELY -> handleSaveAndDismiss()
+            SubPanelDismissOutcome.PROMPT_UNSAVED -> showUnsavedConfirm = true
+        }
+    }
+    BindSubPanelDismissHandlerEffect(onRegisterDismissHandler, handleRequestDismiss)
     val handleRevertAndDismiss: () -> Unit = {
         suppressAnimDisposeCommit[0] = true
-        val ok = revertSubPanelEditorState(repository, subPanel.id, initialSnapshot, initialAnimSnapshot)
-        if (!ok) {
-            Toast.makeText(context, "还原部分改动失败，请检查布局锁定状态", Toast.LENGTH_SHORT).show()
+        val ok = revertSubPanelEditorState(
+            repository = repository,
+            subPanelId = subPanel.id,
+            initialSubPanelSnapshot = initialSnapshot,
+            initialAnimSnapshot = initialAnimSnapshot,
+            initialOwnedPages = initialOwnedPages
+        )
+        if (ok) {
+            name = initialSnapshot.name
+            onDismiss()
+        } else {
+            suppressAnimDisposeCommit[0] = false
+            Toast.makeText(context, "还原改动失败，请检查布局锁定状态后重试", Toast.LENGTH_SHORT).show()
         }
-        name = initialSnapshot.name
-        onDismiss()
     }
     PropertyModalBack {
-        when {
-            exactTarget != null -> exactTarget = null
-            pendingDeletePage != null -> pendingDeletePageId = null
-            else -> handleDismiss()
-        }
+        dispatchSubPanelModalBack(
+            showUnsavedConfirm = showUnsavedConfirm,
+            hasExactTarget = exactTarget != null,
+            hasPendingDeletePage = pendingDeletePage != null,
+            onDismissUnsaved = { showUnsavedConfirm = false },
+            onDismissExact = { exactTarget = null },
+            onDismissDeletePage = { pendingDeletePageId = null },
+            onRequestDismiss = handleRequestDismiss
+        )
     }
 
     InspectorSheetContainer(
@@ -194,7 +251,7 @@ internal fun SubPanelEditorModal(
         ),
         accent = tokens.accent,
         tokens = tokens,
-        onDismiss = handleDismiss
+        onDismiss = handleRequestDismiss
     ) {
         val onShowHint = LocalInspectorHintHandler.current
         Column(modifier = Modifier.weight(1f, fill = false)) {
@@ -208,10 +265,9 @@ internal fun SubPanelEditorModal(
                 palette = palette,
                 colors = colors,
                 onShowHint = onShowHint,
+                mutateSubPanel = mutateSubPanelChecked,
                 onNameChange = { nextName ->
-                    name = nextName
-                    val trimmed = nextName.trim()
-                    if (trimmed.isNotEmpty()) repository.updateSubPanel(subPanel.id) { it.copy(name = trimmed) }
+                    name = applySubPanelNameDraftChange(nextName, subPanel.name, mutateSubPanelChecked)
                 },
                 onRequestExactInput = { exactTarget = it },
                 onSelectPage = onSelectPage,
@@ -228,7 +284,7 @@ internal fun SubPanelEditorModal(
             Spacer(Modifier.height(10.dp))
             GmoFooterBar(
                 primaryLabel = "完成",
-                onPrimaryClick = handleDismiss,
+                onPrimaryClick = handleSaveAndDismiss,
                 secondaryLabel = if (hasChanges) "还原改动" else null,
                 onSecondaryClick = if (hasChanges) handleRevertAndDismiss else null,
                 secondaryHint = "撤销本次在子面板配置中的所有参数改动并关闭",
@@ -236,6 +292,15 @@ internal fun SubPanelEditorModal(
                 colors = colors
             )
         }
+    }
+
+    if (showUnsavedConfirm) {
+        SubPanelUnsavedChangesDialog(
+            colors = colors,
+            onKeepAndClose = { showUnsavedConfirm = false; handleSaveAndDismiss() },
+            onContinueEditing = { showUnsavedConfirm = false },
+            onRevertAndClose = { showUnsavedConfirm = false; handleRevertAndDismiss() }
+        )
     }
 
     SubPanelDeletePageConfirmDialog(
@@ -267,10 +332,113 @@ internal fun SubPanelEditorModal(
     )
 }
 
-private fun ensureSubPanelNonEmptyName(repository: MinusOneRepository, subPanelId: String, name: String) {
-    if (name.trim().isEmpty()) {
-        repository.updateSubPanel(subPanelId) { cur -> cur.copy(name = "子面板") }
+private fun dispatchSubPanelModalBack(
+    showUnsavedConfirm: Boolean,
+    hasExactTarget: Boolean,
+    hasPendingDeletePage: Boolean,
+    onDismissUnsaved: () -> Unit,
+    onDismissExact: () -> Unit,
+    onDismissDeletePage: () -> Unit,
+    onRequestDismiss: () -> Unit
+) {
+    when {
+        showUnsavedConfirm -> onDismissUnsaved()
+        hasExactTarget -> onDismissExact()
+        hasPendingDeletePage -> onDismissDeletePage()
+        else -> onRequestDismiss()
     }
+}
+
+private fun applySubPanelNameDraftChange(
+    nextName: String,
+    fallbackName: String,
+    mutateSubPanel: (String, (SubPanelConfig) -> SubPanelConfig) -> Boolean
+): String {
+    val trimmed = nextName.trim()
+    return when {
+        trimmed.isEmpty() -> nextName
+        mutateSubPanel("保存子面板名称") { it.copy(name = trimmed) } -> nextName
+        else -> fallbackName
+    }
+}
+
+@Composable
+private fun SubPanelUnsavedChangesDialog(
+    colors: GmoColors,
+    onKeepAndClose: () -> Unit,
+    onContinueEditing: () -> Unit,
+    onRevertAndClose: () -> Unit
+) {
+    PanelAlertDialog(
+        onDismissRequest = onContinueEditing,
+        dismissOnClickOutside = false,
+        dismissOnBackPress = false,
+        title = { Text("子面板配置已改动") },
+        text = { Text("当前子面板配置已有改动并实时预览，退出前请选择保留更改、还原本次改动或继续编辑。") },
+        confirmButton = {
+            TextButton(onClick = onKeepAndClose) {
+                Text("保留并关闭")
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onContinueEditing) {
+                    Text("继续编辑", color = colors.textSecondary)
+                }
+                TextButton(onClick = onRevertAndClose) {
+                    Text("还原改动", color = colors.destructive)
+                }
+            }
+        }
+    )
+}
+
+@Composable
+private fun rememberCheckedSubPanelMutator(
+    context: android.content.Context,
+    repository: MinusOneRepository,
+    subPanelId: String
+): (String, (SubPanelConfig) -> SubPanelConfig) -> Boolean {
+    val lastToastMs = remember(subPanelId) { LongArray(1) }
+    return remember(context, repository, subPanelId) {
+        { label, transform ->
+            val ok = repository.updateSubPanel(subPanelId, transform)
+            if (!ok) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastToastMs[0] >= 1200L) {
+                    lastToastMs[0] = now
+                    reportSubPanelWriteFailure(context, false, label)
+                }
+            }
+            ok
+        }
+    }
+}
+
+@Composable
+private fun BindSubPanelDismissHandlerEffect(
+    onRegisterDismissHandler: (((() -> Unit)?) -> Unit)?,
+    handleDismiss: () -> Unit
+) {
+    val latestHandleDismiss by rememberUpdatedState(handleDismiss)
+    DisposableEffect(onRegisterDismissHandler) {
+        onRegisterDismissHandler?.invoke { latestHandleDismiss() }
+        onDispose { onRegisterDismissHandler?.invoke(null) }
+    }
+}
+
+private fun ensureSubPanelNonEmptyName(
+    context: android.content.Context,
+    repository: MinusOneRepository,
+    subPanelId: String,
+    name: String
+): Boolean {
+    if (name.trim().isNotEmpty()) return true
+    return reportSubPanelWriteFailure(
+        context,
+        repository.updateSubPanel(subPanelId) { cur -> cur.copy(name = "子面板") },
+        "保存默认子面板名称"
+    )
 }
 
 @Composable
@@ -335,6 +503,7 @@ private fun SubPanelEditorScrollBody(
     palette: PanelPalette,
     colors: GmoColors,
     onShowHint: ((String) -> Unit)?,
+    mutateSubPanel: (String, (SubPanelConfig) -> SubPanelConfig) -> Boolean,
     onNameChange: (String) -> Unit,
     onRequestExactInput: (SubPanelExactInputTarget) -> Unit,
     onSelectPage: (Int) -> Unit,
@@ -349,18 +518,19 @@ private fun SubPanelEditorScrollBody(
         modifier = modifier.verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        SubPanelBasicAndKindSection(subPanel, name, repository, colors, onNameChange)
-        SubPanelGeometrySection(subPanel, repository, colors, onShowHint, onRequestExactInput)
+        SubPanelBasicAndKindSection(subPanel, name, colors, mutateSubPanel, onNameChange)
+        SubPanelGeometrySection(subPanel, colors, mutateSubPanel, onShowHint, onRequestExactInput)
         SubPanelAppearanceSection(
             subPanel = subPanel,
             repository = repository,
             palette = palette,
             colors = colors,
+            mutateSubPanel = mutateSubPanel,
             onShowHint = onShowHint,
             onRequestExactInput = onRequestExactInput,
             suppressAnimDisposeCommit = suppressAnimDisposeCommit
         )
-        SubPanelStartupAndThemeOverrideSection(subPanel, ownedPages, repository)
+        SubPanelStartupAndThemeOverrideSection(subPanel, ownedPages, repository, mutateSubPanel)
         if (subPanel.kind == SubPanelKind.CARDS) {
             SubPanelPagesSection(subPanel, ownedPages, currentTruePageIndex, repository, colors, onSelectPage, onRequestDeletePage)
         } else {
@@ -413,8 +583,8 @@ private fun SubPanelEditorModalsHost(
 private fun SubPanelBasicAndKindSection(
     subPanel: SubPanelConfig,
     name: String,
-    repository: MinusOneRepository,
     colors: GmoColors,
+    mutateSubPanel: (String, (SubPanelConfig) -> SubPanelConfig) -> Boolean,
     onNameChange: (String) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -425,7 +595,7 @@ private fun SubPanelBasicAndKindSection(
             SubPanelKindGrid(
                 selectedKind = subPanel.kind,
                 colors = colors,
-                onSelectKind = { kind -> repository.updateSubPanel(subPanel.id) { it.copy(kind = kind) } }
+                onSelectKind = { kind -> mutateSubPanel("切换子面板内容模式") { it.copy(kind = kind) } }
             )
         }
     }
@@ -526,8 +696,8 @@ private fun SubPanelKindChip(
 @Composable
 private fun SubPanelGeometrySection(
     subPanel: SubPanelConfig,
-    repository: MinusOneRepository,
     colors: GmoColors,
+    mutateSubPanel: (String, (SubPanelConfig) -> SubPanelConfig) -> Boolean,
     onShowHint: ((String) -> Unit)?,
     onRequestExactInput: (SubPanelExactInputTarget) -> Unit
 ) {
@@ -546,7 +716,7 @@ private fun SubPanelGeometrySection(
                 GmoCompactSwitch(
                     checked = subPanel.inheritGeometry,
                     onCheckedChange = { inherit ->
-                        repository.updateSubPanel(subPanel.id) { it.copy(inheritGeometry = inherit) }
+                        mutateSubPanel("切换尺寸继承") { it.copy(inheritGeometry = inherit) }
                     },
                     onShowHint = onShowHint,
                     colors = colors
@@ -561,12 +731,12 @@ private fun SubPanelGeometrySection(
                     valueRange = 10f..100f,
                     valueText = "${subPanel.panelWidthPercent}%",
                     onValueChange = { v ->
-                        repository.updateSubPanel(subPanel.id) { it.copy(panelWidthPercent = v.roundToInt().coerceIn(10, 100)) }
+                        mutateSubPanel("保存面板宽度") { it.copy(panelWidthPercent = v.roundToInt().coerceIn(10, 100)) }
                     },
                     onValueClick = {
                         onRequestExactInput(
                             SubPanelExactInputTarget("面板宽度 (%)", subPanel.panelWidthPercent, 10, 100) { v ->
-                                repository.updateSubPanel(subPanel.id) { it.copy(panelWidthPercent = v) }
+                                mutateSubPanel("保存面板宽度") { it.copy(panelWidthPercent = v) }
                             }
                         )
                     },
@@ -580,12 +750,12 @@ private fun SubPanelGeometrySection(
                     valueRange = 15f..100f,
                     valueText = "${subPanel.panelHeightPercent}%",
                     onValueChange = { v ->
-                        repository.updateSubPanel(subPanel.id) { it.copy(panelHeightPercent = v.roundToInt().coerceIn(15, 100)) }
+                        mutateSubPanel("保存面板高度") { it.copy(panelHeightPercent = v.roundToInt().coerceIn(15, 100)) }
                     },
                     onValueClick = {
                         onRequestExactInput(
                             SubPanelExactInputTarget("面板高度 (%)", subPanel.panelHeightPercent, 15, 100) { v ->
-                                repository.updateSubPanel(subPanel.id) { it.copy(panelHeightPercent = v) }
+                                mutateSubPanel("保存面板高度") { it.copy(panelHeightPercent = v) }
                             }
                         )
                     },
@@ -599,12 +769,12 @@ private fun SubPanelGeometrySection(
                     valueRange = 0f..100f,
                     valueText = "${subPanel.panelVerticalPositionPercent}%",
                     onValueChange = { v ->
-                        repository.updateSubPanel(subPanel.id) { it.copy(panelVerticalPositionPercent = v.roundToInt().coerceIn(0, 100)) }
+                        mutateSubPanel("保存垂直位置") { it.copy(panelVerticalPositionPercent = v.roundToInt().coerceIn(0, 100)) }
                     },
                     onValueClick = {
                         onRequestExactInput(
                             SubPanelExactInputTarget("垂直位置 (%)", subPanel.panelVerticalPositionPercent, 0, 100) { v ->
-                                repository.updateSubPanel(subPanel.id) { it.copy(panelVerticalPositionPercent = v) }
+                                mutateSubPanel("保存垂直位置") { it.copy(panelVerticalPositionPercent = v) }
                             }
                         )
                     },
@@ -618,12 +788,12 @@ private fun SubPanelGeometrySection(
                     valueRange = 0f..80f,
                     valueText = "${subPanel.panelHorizontalOffsetPercent}%",
                     onValueChange = { v ->
-                        repository.updateSubPanel(subPanel.id) { it.copy(panelHorizontalOffsetPercent = v.roundToInt().coerceIn(0, 80)) }
+                        mutateSubPanel("保存侧边偏移") { it.copy(panelHorizontalOffsetPercent = v.roundToInt().coerceIn(0, 80)) }
                     },
                     onValueClick = {
                         onRequestExactInput(
                             SubPanelExactInputTarget("侧边偏移 (%)", subPanel.panelHorizontalOffsetPercent, 0, 80) { v ->
-                                repository.updateSubPanel(subPanel.id) { it.copy(panelHorizontalOffsetPercent = v) }
+                                mutateSubPanel("保存侧边偏移") { it.copy(panelHorizontalOffsetPercent = v) }
                             }
                         )
                     },
@@ -642,6 +812,7 @@ private fun SubPanelAppearanceSection(
     repository: MinusOneRepository,
     palette: PanelPalette,
     colors: GmoColors,
+    mutateSubPanel: (String, (SubPanelConfig) -> SubPanelConfig) -> Boolean,
     onShowHint: ((String) -> Unit)?,
     onRequestExactInput: (SubPanelExactInputTarget) -> Unit,
     suppressAnimDisposeCommit: () -> Boolean
@@ -662,14 +833,14 @@ private fun SubPanelAppearanceSection(
                     GmoCompactSwitch(
                         checked = subPanel.inheritAppearance,
                         onCheckedChange = { inherit ->
-                            repository.updateSubPanel(subPanel.id) { it.copy(inheritAppearance = inherit) }
+                            mutateSubPanel("切换外观继承") { it.copy(inheritAppearance = inherit) }
                         },
                         onShowHint = onShowHint,
                         colors = colors
                     )
                 }
                 if (!subPanel.inheritAppearance) {
-                    SubPanelCustomAppearanceControls(subPanel, repository, colors, onShowHint, onRequestExactInput)
+                    SubPanelCustomAppearanceControls(subPanel, colors, mutateSubPanel, onShowHint, onRequestExactInput)
                 }
             }
         }
@@ -685,9 +856,12 @@ private fun SubPanelAppearanceSection(
     }
 }
 
-private fun applySubPanelBgAlpha(repository: MinusOneRepository, subPanelId: String, alpha: Int) {
+private fun applySubPanelBgAlpha(
+    mutateSubPanel: (String, (SubPanelConfig) -> SubPanelConfig) -> Boolean,
+    alpha: Int
+) {
     val clamped = alpha.coerceIn(0, 100)
-    repository.updateSubPanel(subPanelId) { cur ->
+    mutateSubPanel("保存背景透明度") { cur ->
         val defaultBg = if (cur.panelBgColorHex == 0L && clamped > 0) {
             if (cur.isDarkMode) DarkOverlayChromeTokens.sheetBgArgb else LightOverlayChromeTokens.sheetBgArgb
         } else cur.panelBgColorHex
@@ -699,8 +873,8 @@ private fun applySubPanelBgAlpha(repository: MinusOneRepository, subPanelId: Str
 @Composable
 private fun SubPanelCustomAppearanceControls(
     subPanel: SubPanelConfig,
-    repository: MinusOneRepository,
     colors: GmoColors,
+    mutateSubPanel: (String, (SubPanelConfig) -> SubPanelConfig) -> Boolean,
     onShowHint: ((String) -> Unit)?,
     onRequestExactInput: (SubPanelExactInputTarget) -> Unit
 ) {
@@ -708,9 +882,9 @@ private fun SubPanelCustomAppearanceControls(
     InlinePropertySwitchRow(
         label = "深色模式",
         checked = subPanel.isDarkMode,
-        onChange = { dark -> repository.updateSubPanel(subPanel.id) { it.copy(isDarkMode = dark) } }
+        onChange = { dark -> mutateSubPanel("切换深色模式") { it.copy(isDarkMode = dark) } }
     )
-    SubPanelBackgroundColorPicker(subPanel, repository, colors)
+    SubPanelBackgroundColorPicker(subPanel, colors, mutateSubPanel)
     GmoHairlineDivider(colors = colors)
     GmoSlimSliderRow(
         label = "背景透明度",
@@ -718,11 +892,11 @@ private fun SubPanelCustomAppearanceControls(
         value = subPanel.panelBgAlphaPercent.coerceIn(0, 100).toFloat(),
         valueRange = 0f..100f,
         valueText = "${subPanel.panelBgAlphaPercent}%",
-        onValueChange = { raw -> applySubPanelBgAlpha(repository, subPanel.id, raw.roundToInt()) },
+        onValueChange = { raw -> applySubPanelBgAlpha(mutateSubPanel, raw.roundToInt()) },
         onValueClick = {
             onRequestExactInput(
                 SubPanelExactInputTarget("背景透明度 (%)", subPanel.panelBgAlphaPercent, 0, 100) { v ->
-                    applySubPanelBgAlpha(repository, subPanel.id, v)
+                    applySubPanelBgAlpha(mutateSubPanel, v)
                 }
             )
         },
@@ -736,12 +910,12 @@ private fun SubPanelCustomAppearanceControls(
         valueRange = 0f..32f,
         valueText = "${subPanel.cardCornerRadiusDp}dp",
         onValueChange = { v ->
-            repository.updateSubPanel(subPanel.id) { it.copy(cardCornerRadiusDp = v.roundToInt().coerceIn(0, 32)) }
+            mutateSubPanel("保存卡片圆角") { it.copy(cardCornerRadiusDp = v.roundToInt().coerceIn(0, 32)) }
         },
         onValueClick = {
             onRequestExactInput(
                 SubPanelExactInputTarget("卡片圆角 (dp)", subPanel.cardCornerRadiusDp, 0, 32) { v ->
-                    repository.updateSubPanel(subPanel.id) { it.copy(cardCornerRadiusDp = v) }
+                    mutateSubPanel("保存卡片圆角") { it.copy(cardCornerRadiusDp = v) }
                 }
             )
         },
@@ -761,6 +935,7 @@ private fun SubPanelPagesSection(
     onSelectPage: (Int) -> Unit,
     onRequestDeletePage: (String) -> Unit
 ) {
+    val context = LocalContext.current
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         GmoSectionCaption(
             title = "子面板分页（${ownedPages.size}）",
@@ -771,7 +946,11 @@ private fun SubPanelPagesSection(
                         .background(colors.accentSoft)
                         .clickable {
                             val addedIdx = repository.addPage(PageLayoutType.GRID, "${subPanel.name} ${ownedPages.size + 1}", subPanel.id)
-                            if (addedIdx >= 0) onSelectPage(addedIdx)
+                            if (addedIdx >= 0) {
+                                onSelectPage(addedIdx)
+                            } else {
+                                Toast.makeText(context, "新增分页失败（可能布局已锁定或页数已达上限）", Toast.LENGTH_SHORT).show()
+                            }
                         }
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
@@ -955,34 +1134,40 @@ private fun SubPanelDeleteConfirmDialog(
 @Composable
 private fun SubPanelBackgroundColorPicker(
     subPanel: SubPanelConfig,
-    repository: MinusOneRepository,
-    colors: GmoColors
+    colors: GmoColors,
+    mutateSubPanel: (String, (SubPanelConfig) -> SubPanelConfig) -> Boolean
 ) {
     val swatches = listOf(
         0xFFFFFFFFL, LightOverlayChromeTokens.sheetBgArgb, 0xFFF7F3EAL, 0xFFE8F0FAL,
         DarkOverlayChromeTokens.sheetBgArgb, DarkOverlayChromeTokens.surfaceCardArgb, 0xFF263937L, 0xFF000000L
     )
+    val persistedHex = if (subPanel.panelBgColorHex == 0L) "" else formatRgbHexColor(subPanel.panelBgColorHex)
     var hexInput by remember(subPanel.id, subPanel.panelBgColorHex) {
-        mutableStateOf(if (subPanel.panelBgColorHex == 0L) "" else formatRgbHexColor(subPanel.panelBgColorHex))
+        mutableStateOf(persistedHex)
     }
-    fun applyBgHex(hex: Long) {
-        repository.updateSubPanel(subPanel.id) { cur ->
-            val nextAlpha = if (cur.panelBgAlphaPercent == 0) 85 else cur.panelBgAlphaPercent
-            cur.copy(panelBgColorHex = hex, panelBgAlphaPercent = nextAlpha)
-        }
+    fun applyBgHex(hex: Long): Boolean = mutateSubPanel("保存子面板背景色") { cur ->
+        val nextAlpha = if (cur.panelBgAlphaPercent == 0) 85 else cur.panelBgAlphaPercent
+        cur.copy(panelBgColorHex = hex, panelBgAlphaPercent = nextAlpha)
     }
     Column(modifier = Modifier.gmoDragPeekChromeFade(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("子面板背景色", style = GmoTypography.hint, color = colors.textSecondary, fontWeight = FontWeight.Medium)
         SubPanelBgQuickRow(
             subPanel = subPanel,
             colors = colors,
-            onClear = { repository.updateSubPanel(subPanel.id) { it.copy(panelBgAlphaPercent = 0) } },
-            onApplyHex = ::applyBgHex
+            onClear = { mutateSubPanel("设置透明底色") { it.copy(panelBgAlphaPercent = 0) } },
+            onApplyHex = { applyBgHex(it) }
         )
-        SubPanelBgSwatchRow(swatches, subPanel.panelBgAlphaPercent == 0, subPanel.panelBgColorHex, colors, ::applyBgHex)
+        SubPanelBgSwatchRow(swatches, subPanel.panelBgAlphaPercent == 0, subPanel.panelBgColorHex, colors) {
+            applyBgHex(it)
+        }
         SubPanelBgHexField(hexInput, colors) { raw ->
-            hexInput = raw.take(7)
-            parseRgbHexColor(raw)?.let(::applyBgHex)
+            val sanitized = raw.take(7)
+            val parsed = parseRgbHexColor(sanitized)
+            if (parsed != null) {
+                hexInput = if (applyBgHex(parsed)) sanitized else persistedHex
+            } else {
+                hexInput = sanitized
+            }
         }
     }
 }

@@ -165,7 +165,8 @@ fun AppKeyboardLauncherCard(
         }
     }
     var overlayDismissedForQuery by remember(item.id) { mutableStateOf(false) }
-    val recencySnapshot = remember(KeyboardLauncherRecencyStore.snapshot().first, query) { KeyboardLauncherRecencyStore.snapshot().second }
+    val recencyRevision = KeyboardLauncherRecencyStore.currentRevision()
+    val recencySnapshot = remember(recencyRevision) { KeyboardLauncherRecencyStore.snapshot().second }
     val matchLimit = if (showAllCandidates) {
         KeyboardSharedAppIndexCache.EXPANDED_TOP_K_WINDOW
     } else {
@@ -229,9 +230,14 @@ fun AppKeyboardLauncherCard(
         if (isEditMode) return
         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         val nextLayout = if (isT9) KeyboardCardLayout.QWERTY else KeyboardCardLayout.T9
-        activeLayout = nextLayout
-        environment?.actions?.updateKeyboardLauncherLayout(item.id, nextLayout)
-            ?: com.example.globalminusone.data.MinusOneRepository.getInstance(context).updateKeyboardLauncherLayout(item.id, nextLayout)
+        val saved = environment?.actions?.updateKeyboardLauncherLayout(item.id, nextLayout)
+            ?: com.example.globalminusone.data.MinusOneRepository.getInstance(context)
+                .updateKeyboardLauncherLayout(item.id, nextLayout)
+        if (saved) {
+            activeLayout = nextLayout
+        } else {
+            android.widget.Toast.makeText(context, "布局切换未保存，布局可能已锁定或目标已变化", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     fun toggleOrderMode() {
@@ -243,7 +249,11 @@ fun AppKeyboardLauncherCard(
         val saved = environment?.actions?.updateKeyboardLauncherOrderMode(item.id, nextMode)
             ?: com.example.globalminusone.data.MinusOneRepository.getInstance(context)
                 .updateKeyboardLauncherOrderMode(item.id, nextMode)
-        if (saved) activeOrderMode = nextMode
+        if (saved) {
+            activeOrderMode = nextMode
+        } else {
+            android.widget.Toast.makeText(context, "排序切换未保存，布局可能已锁定或目标已变化", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     DisposableEffect(overlayHost, ownerToken) {

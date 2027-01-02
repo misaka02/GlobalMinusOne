@@ -191,7 +191,18 @@ private fun PanelsImportDialog(archive: PanelsImportArchive, slice: PanelsImport
     val target = slice.pages.firstOrNull { it.id == targetPageId }
     val container = targetContainerId?.let { target?.components?.findComponent(it) }
     val needsTarget = folderMode || pageImportMode != PanelsPageImportMode.STANDALONE_PAGE
-    LaunchedEffect(archive, folderMode, pageImportMode, pages, folderId, target?.name, container?.title, slice.gridColumns) {
+    LaunchedEffect(
+        archive,
+        folderMode,
+        pageImportMode,
+        pages,
+        folderId,
+        targetPageId,
+        targetContainerId,
+        target?.name,
+        container?.title,
+        slice.gridColumns
+    ) {
         previewValid = false
         try {
             preview = withContext(Dispatchers.Default) {

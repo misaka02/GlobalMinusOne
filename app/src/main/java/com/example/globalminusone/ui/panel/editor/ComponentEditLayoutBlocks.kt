@@ -346,7 +346,9 @@ internal fun ContainerGridLayoutBlock(
     resolvedPageIndex: Int,
     liveChildren: List<ComponentItem>,
     repository: MinusOneRepository,
-    syncLive: () -> Boolean
+    syncLive: () -> Boolean,
+    flushBeforeCompact: () -> Boolean = { true },
+    onChildrenCompacted: () -> Unit = {}
 ) {
     val colors = GmoTheme.colors
     val onShowHint = LocalInspectorHintHandler.current
@@ -355,29 +357,39 @@ internal fun ContainerGridLayoutBlock(
     val fallbackWidthDp = LocalConfiguration.current.screenWidthDp.toFloat()
     val compactContext = androidx.compose.ui.platform.LocalContext.current
     val runCompactAlign: () -> Unit = {
-        val liveContainer = liveChildren.findComponent(item.id) ?: item
-        val availableWidthDp = compactPresentation?.panelBounds?.let { bounds ->
-            with(compactDensity) { (bounds.right - bounds.left).toDp().value }
-        } ?: fallbackWidthDp
-        val metrics = containerCompactTargetMetrics(
-            item = liveContainer.copy(containerColumns = draft.containerColumns.coerceIn(1, 8)),
-            availableWidthDp = availableWidthDp,
-            editingInside = true,
-            gridColumns = liveSlice.gridColumns.coerceIn(8, 64),
-            configuredHeightUnitDp = liveSlice.heightUnitDp
-        )
-        val ok = resolvedPageIndex >= 0 && repository.compactContainerGridPlacements(
-            pageIndex = resolvedPageIndex,
-            containerId = item.id,
-            widthDp = metrics.widthDp,
-            stepYDp = metrics.stepYDp,
-            iconColumns = metrics.columns
-        )
-        android.widget.Toast.makeText(
-            compactContext,
-            if (ok) "已紧凑对齐容器内子卡片" else "容器已是紧凑排布或保存失败",
-            android.widget.Toast.LENGTH_SHORT
-        ).show()
+        if (flushBeforeCompact()) {
+            val liveContainer = liveChildren.findComponent(item.id) ?: item
+            val availableWidthDp = compactPresentation?.panelBounds?.let { bounds ->
+                with(compactDensity) { (bounds.right - bounds.left).toDp().value }
+            } ?: fallbackWidthDp
+            val metrics = containerCompactTargetMetrics(
+                item = liveContainer.copy(containerColumns = draft.containerColumns.coerceIn(1, 8)),
+                availableWidthDp = availableWidthDp,
+                editingInside = true,
+                gridColumns = liveSlice.gridColumns.coerceIn(8, 64),
+                configuredHeightUnitDp = liveSlice.heightUnitDp
+            )
+            val result = if (resolvedPageIndex >= 0) {
+                repository.tryCompactContainerGridPlacements(
+                    pageIndex = resolvedPageIndex,
+                    containerId = item.id,
+                    widthDp = metrics.widthDp,
+                    stepYDp = metrics.stepYDp,
+                    iconColumns = metrics.columns
+                )
+            } else {
+                com.example.globalminusone.data.CompactGridResult.REJECTED
+            }
+            val toastText = when (result) {
+                com.example.globalminusone.data.CompactGridResult.APPLIED -> {
+                    onChildrenCompacted()
+                    "已紧凑对齐容器内子卡片"
+                }
+                com.example.globalminusone.data.CompactGridResult.NO_CHANGE -> "容器已是紧凑排布，无需调整"
+                com.example.globalminusone.data.CompactGridResult.REJECTED -> "紧凑对齐失败，布局可能已锁定或目标已变化"
+            }
+            android.widget.Toast.makeText(compactContext, toastText, android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

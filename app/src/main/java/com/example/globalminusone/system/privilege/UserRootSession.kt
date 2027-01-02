@@ -84,6 +84,8 @@ object UserRootSession {
     private val processLock = Any()
     @Volatile private var broker: LibsuRootTransport? = null
     internal var directSuProcessFactoryForTests: ((List<String>) -> Process)? = null
+    internal var timeoutBinaryAvailableForTests: (() -> Boolean)? = null
+    internal var streamingTimeoutMsForTests: Long? = null
     private var captureWasGranted = false
     private var captureRecoveryUsed = false
     private var captureAuthorizationBlocked = false
@@ -91,10 +93,14 @@ object UserRootSession {
     private val callbackExecutor = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
         Thread(task, "GmoRootRevocation").apply { isDaemon = true }
     }
+    private val streamWatchdog = java.util.concurrent.Executors.newSingleThreadScheduledExecutor { task ->
+        Thread(task, "GmoRootStreamWatchdog").apply { isDaemon = true }
+    }
     fun registerRevocationListener(listener: () -> Unit): java.io.Closeable {
         revocationListeners += listener
         return java.io.Closeable { revocationListeners -= listener }
     }
+    internal fun revocationListenerCountForTests(): Int = revocationListeners.size
     fun authorizedEpoch(): Long? = synchronized(processLock) {
         if (status.value == RootStatus.Granted && executorForTests == null && broker?.alive != true) {
             mutableStatus.value = RootStatus.Error; executable = null; broker?.close(); broker = null
@@ -129,6 +135,7 @@ object UserRootSession {
     private var probeForTests: (() -> String?)? = null
     internal fun resetForTests(executor: RootExecutor? = null, probe: (() -> String?)? = null) {
         revokeAuthorization(); executorForTests = executor; probeForTests = probe
+        timeoutBinaryAvailableForTests = null; streamingTimeoutMsForTests = null
         synchronized(processLock) { captureAuthorizationBlocked = false }
     }
     private data class Raw(val exit: Int?, val bytes: ByteArray, val diagnostic: String, val timedOut: Boolean = false)
@@ -241,6 +248,31 @@ object UserRootSession {
             if (sent) 0 else raw.exit?.takeUnless { it == 0 }, text, raw.diagnostic,
             if (sent) "已发送系统识屏请求，未确认系统界面" else
                 raw.diagnostic.ifBlank { text.trim().take(300).ifBlank { "系统识屏磁贴请求失败，未回退" } }
+        )
+    }
+
+    internal suspend fun openStreamingFile(path: String, maxBytes: Long): java.io.InputStream {
+        require(maxBytes in 1L..(32L * 1024 * 1024)) { "root读取限额无效" }
+        val safePath = normalizeRootPath(path)
+        val lease = authorizedEpoch() ?: error("Root会话未授权或已失效")
+        if (executorForTests != null && directSuProcessFactoryForTests == null) {
+            return runFileRequest(RootReadRequest.ReadFile(safePath, maxBytes.toInt())).inputStream()
+        }
+        val hasTimeoutBinary = timeoutBinaryAvailableForTests?.invoke()
+            ?: (directSuProcessFactoryForTests != null || File("/system/bin/timeout").canExecute())
+        if (!hasTimeoutBinary) {
+            throw java.io.IOException("设备缺少timeout，无法安全限制root文件读取；此操作未执行")
+        }
+        val innerCmd = "[ \"\$(id -u)\" = 0 ] || exit 126; head -c ${maxBytes + 1} -- ${rootShellPath(safePath)}"
+        val fullCmd = "/system/bin/timeout -k 1s 30s /system/bin/sh -c ${rootShellQuote(innerCmd)}"
+        val process = openDirectSuProcess(fullCmd, lease) ?: throw java.io.IOException("无法建立 Root 文件读取流")
+        return RootStreamingInputStream(
+            process = process,
+            maxBytes = maxBytes,
+            isLeaseValid = { isAuthorizationCurrent(lease) },
+            registerRevocation = ::registerRevocationListener,
+            watchdog = streamWatchdog,
+            timeoutMs = (streamingTimeoutMsForTests ?: ROOT_STREAM_TIMEOUT_MS).coerceAtLeast(1L)
         )
     }
 
@@ -510,5 +542,176 @@ object UserRootSession {
         }
         val result = connection.execute(command, maxBytes, timeoutMs)
         Raw(result.exitCode, result.bytes, result.stderr, result.timedOut)
+    }
+}
+
+private const val ROOT_STREAM_MAX_STDERR_BYTES = 4096
+private const val ROOT_STREAM_TIMEOUT_MS = 30_000L
+
+/**
+ * Bounded streaming [java.io.InputStream] over a direct `su` child process so large Root files
+ * (up to 32 MiB) never allocate a whole-file `ByteArray` or Base64 buffer in heap.
+ * Early [close], size-limit violation, watchdog expiry, or Root lease revocation immediately
+ * terminates the child process and unregisters revocation listeners without leaking resources.
+ */
+internal class RootStreamingInputStream(
+    private val process: Process,
+    private val maxBytes: Long,
+    private val isLeaseValid: () -> Boolean,
+    registerRevocation: (() -> Unit) -> java.io.Closeable = UserRootSession::registerRevocationListener,
+    watchdog: java.util.concurrent.ScheduledExecutorService? = null,
+    timeoutMs: Long = ROOT_STREAM_TIMEOUT_MS
+) : java.io.InputStream() {
+    private val stdout = process.inputStream
+    private val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val revokedByLease = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val timedOut = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val stderrBuf = java.io.ByteArrayOutputStream()
+    private val stderrLock = Any()
+    private var totalRead = 0L
+    private var eofVerified = false
+    @Volatile private var revocationRegistration: java.io.Closeable? = null
+    @Volatile private var timeoutFuture: java.util.concurrent.ScheduledFuture<*>? = null
+
+    private val stderrThread = Thread({
+        try {
+            process.errorStream.use { err ->
+                val chunk = ByteArray(1024)
+                while (true) {
+                    val n = err.read(chunk)
+                    if (n < 0) break
+                    synchronized(stderrLock) {
+                        val remain = ROOT_STREAM_MAX_STDERR_BYTES - stderrBuf.size()
+                        if (remain > 0) stderrBuf.write(chunk, 0, minOf(n, remain))
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            // Expected when the process is forcibly terminated on early close.
+        }
+    }, "GmoRootStreamStderr").apply {
+        isDaemon = true
+        start()
+    }
+
+    init {
+        val reg = registerRevocation {
+            revokedByLease.set(true)
+            close()
+        }
+        revocationRegistration = reg
+        val timer = watchdog?.schedule({
+            timedOut.set(true)
+            close()
+        }, timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
+        timeoutFuture = timer
+        if (closed.get() || !isLeaseValid()) {
+            if (!isLeaseValid()) revokedByLease.set(true)
+            close()
+            runCatchingCancellable { reg.close() }
+            timer?.cancel(false)
+            throw closedReadException()
+        }
+    }
+
+    override fun read(): Int {
+        val single = ByteArray(1)
+        val n = read(single, 0, 1)
+        return if (n < 0) -1 else single[0].toInt() and 0xFF
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        if (len == 0) return 0
+        if (eofVerified) return -1
+        if (closed.get()) throw closedReadException()
+        ensureActiveOrThrow()
+        val n = try {
+            stdout.read(b, off, len)
+        } catch (err: java.io.IOException) {
+            close()
+            if (timedOut.get()) throw java.io.IOException("Root文件流读取超时", err)
+            if (revokedByLease.get() || !isLeaseValid()) {
+                throw java.io.IOException("root会话已结束或授权失效", err)
+            }
+            throw err
+        }
+        if (n < 0) {
+            verifyExitOnEof()
+            return -1
+        }
+        totalRead += n
+        if (totalRead > maxBytes) {
+            close()
+            throw java.io.IOException("文件超过单次 Root 读取上限（$maxBytes 字节），未返回部分内容")
+        }
+        ensureActiveOrThrow()
+        return n
+    }
+
+    private fun closedReadException(): java.io.IOException = when {
+        timedOut.get() -> java.io.IOException("Root文件流读取超时")
+        revokedByLease.get() || !isLeaseValid() -> java.io.IOException("root会话已结束或授权失效")
+        else -> java.io.IOException("Root文件读取流已关闭")
+    }
+
+    private fun ensureActiveOrThrow() {
+        if (timedOut.get()) {
+            close()
+            throw java.io.IOException("Root文件流读取超时")
+        }
+        if (revokedByLease.get() || !isLeaseValid()) {
+            revokedByLease.set(true)
+            close()
+            throw java.io.IOException("root会话已结束或授权失效")
+        }
+    }
+
+    private fun verifyExitOnEof() {
+        ensureActiveOrThrow()
+        val exited = try {
+            process.waitFor(2, TimeUnit.SECONDS)
+        } catch (interrupted: InterruptedException) {
+            Thread.currentThread().interrupt()
+            close()
+            throw java.io.IOException("Root文件流读取被中断", interrupted)
+        }
+        runCatchingCancellable { stderrThread.join(300L) }
+        val exitCode = if (exited) {
+            try {
+                process.exitValue()
+            } catch (_: IllegalThreadStateException) {
+                -1
+            }
+        } else {
+            -1
+        }
+        val errText = synchronized(stderrLock) { stderrBuf.toString("UTF-8").trim().take(240) }
+        val wasTimedOut = timedOut.get()
+        val leaseOk = !revokedByLease.get() && isLeaseValid()
+        close()
+        if (wasTimedOut) throw java.io.IOException("Root文件流读取超时")
+        if (!leaseOk) throw java.io.IOException("root会话已结束或授权失效")
+        if (!exited) throw java.io.IOException("Root文件流读取超时")
+        if (exitCode != 0) {
+            throw java.io.IOException(errText.ifBlank { "root文件读取失败（退出码 $exitCode）" })
+        }
+        eofVerified = true
+    }
+
+    override fun close() {
+        if (!closed.compareAndSet(false, true)) return
+        val reg = revocationRegistration
+        revocationRegistration = null
+        runCatchingCancellable { reg?.close() }
+        val timer = timeoutFuture
+        timeoutFuture = null
+        timer?.cancel(false)
+        runCatchingCancellable { stdout.close() }
+        runCatchingCancellable { process.errorStream.close() }
+        runCatchingCancellable { process.outputStream.close() }
+        runCatchingCancellable { process.destroyForcibly() }
+        if (stderrThread.isAlive) {
+            stderrThread.interrupt()
+        }
     }
 }

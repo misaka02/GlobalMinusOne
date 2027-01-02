@@ -1,5 +1,6 @@
 package com.example.globalminusone.ui.panel.editor
 
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +27,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.example.globalminusone.data.ThemeConfig
 import com.example.globalminusone.data.policy.ScreenFormFactorPolicy
@@ -54,9 +56,10 @@ import kotlin.math.roundToInt
 @Composable
 internal fun PanelGeometryControls(
     theme: ThemeConfig,
-    onCommit: (ThemeConfig) -> Unit,
+    onCommit: (ThemeConfig) -> Boolean,
     onDismiss: () -> Unit
 ) {
+    val context = LocalContext.current
     val palette = LocalPanelPalette.current
     val tokens = currentPanelOverlayTokens(palette)
     var editingField by remember { mutableStateOf<String?>(null) }
@@ -66,15 +69,20 @@ internal fun PanelGeometryControls(
     val commitWithUndo: (ThemeConfig) -> Unit = { next ->
         val before = current
         if (next != before) {
-            undoStack.recordMutation(before, next)
-            onCommit(next)
+            if (onCommit(next)) {
+                undoStack.recordMutation(before, next)
+            } else {
+                Toast.makeText(context, "保存面板尺寸与位置失败，请检查布局锁定", Toast.LENGTH_SHORT).show()
+            }
         }
     }
     val onDragActive: (Boolean) -> Unit = { active ->
         if (active) undoStack.beginGesture(current) else undoStack.endGesture(current)
     }
     val onUndo: () -> Unit = {
-        undoStack.undo()?.let { restored -> onCommit(restored) }
+        if (!undoStack.undoIfApplied(onCommit) && undoStack.canUndo) {
+            Toast.makeText(context, "撤销面板尺寸失败，请检查布局锁定", Toast.LENGTH_SHORT).show()
+        }
     }
     val onReset: () -> Unit = {
         commitWithUndo(

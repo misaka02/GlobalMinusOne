@@ -16,6 +16,7 @@ import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.storage.AppPrefs
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -55,6 +56,7 @@ object AppUpdateManager {
     internal const val STALE_APK_FUTURE_SKEW_TOLERANCE_MS = 60_000L
     private const val UPDATE_CACHE_SUBDIR = "app-updates"
     private val downloadMutex = Mutex()
+    private val prefsWriteMutex = Mutex()
     internal val channelEpoch = java.util.concurrent.atomic.AtomicLong(0L)
 
     fun loadPreferences(context: Context): AppUpdatePreferences {
@@ -80,6 +82,7 @@ object AppUpdateManager {
         autoCheckDaily: Boolean? = null,
         rawMirrorPrefix: String? = null
     ): AppUpdatePreferences {
+        val normalizedMirror = rawMirrorPrefix?.let { GitHubReleaseApiClient.normalizeMirrorPrefix(it) }
         val editor = AppPrefs.open(context, AppPrefs.APP_UPDATE_PREFS).edit()
         channel?.let {
             channelEpoch.incrementAndGet()
@@ -89,9 +92,29 @@ object AppUpdateManager {
                 .remove(KEY_LAST_CHECK_MS)
         }
         autoCheckDaily?.let { editor.putBoolean(KEY_AUTO_CHECK, it) }
-        rawMirrorPrefix?.let { editor.putString(KEY_MIRROR_PREFIX, GitHubReleaseApiClient.normalizeMirrorPrefix(it)) }
-        editor.apply()
+        normalizedMirror?.let { editor.putString(KEY_MIRROR_PREFIX, it) }
+        if (!editor.commit()) {
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.UPDATE,
+                "UPDATE_PREFS_COMMIT_FAIL",
+                "应用更新偏好设置同步写盘失败"
+            )
+            throw IOException("更新配置保存失败，请重试")
+        }
         return loadPreferences(context)
+    }
+
+    suspend fun savePreferencesAsync(
+        context: Context,
+        channel: AppUpdateChannel? = null,
+        autoCheckDaily: Boolean? = null,
+        rawMirrorPrefix: String? = null,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ): AppUpdatePreferences = withContext(ioDispatcher) {
+        val appCtx = context.applicationContext ?: context
+        prefsWriteMutex.withLock {
+            savePreferences(appCtx, channel, autoCheckDaily, rawMirrorPrefix)
+        }
     }
 
     fun hasCachedNewerVersion(
@@ -306,6 +329,7 @@ object AppUpdateManager {
             GitHubReleaseApiClient.copyStreamWithSha256(
                 input = input, dest = target, maxBytes = AppUpdatePolicy.MAX_APK_BYTES,
                 exactBytes = release.apkSizeBytes.takeIf { it > 0L }, label = release.apkAssetName,
+                isCancelled = { cancel.get() },
                 onProgress = { count ->
                     if (cancel.get()) throw CancellationException("Download cancelled")
                     onProgress(count, totalForProgress)
@@ -559,7 +583,13 @@ private fun writeCacheIfChannelUnchanged(
         editor.putString(AppUpdateManager.KEY_CACHED_VERSION, release.versionName)
             .putString(AppUpdateManager.KEY_CACHED_TAG, release.tagName)
     }
-    editor.apply()
+    if (!editor.commit()) {
+        AppRuntimeLogStore.warn(
+            RuntimeLogCategory.UPDATE,
+            "UPDATE_CACHE_COMMIT_FAIL",
+            "更新检查缓存同步写盘失败"
+        )
+    }
 }
 
 private fun resolveShaFromSums(release: AppUpdateRelease, mirrorPrefix: String, http: GitHubHttpClient): String {

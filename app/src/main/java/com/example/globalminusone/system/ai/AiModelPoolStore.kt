@@ -81,10 +81,15 @@ internal object AiModelPoolStore {
 
     private fun prefs(context: Context) = AppPrefs.open(context, AppPrefs.AI_MODEL_POOL)
 
+    internal data class BootstrapMigrationBundle(
+        val config: AiModelPoolConfig,
+        val encryptedKeysByProfileId: Map<String, String> = emptyMap()
+    )
+
     fun load(context: Context, fallbackSaConfig: ScreenAssistantConfig? = null): AiModelPoolConfig {
         rememberFallbackSaConfig(fallbackSaConfig)
-        return loadFromPrefs(prefs(context), fallbackSaConfig) { sa ->
-            bootstrapFromScreenAssistant(context, sa)
+        return loadFromPrefsWithKeys(prefs(context), fallbackSaConfig) { sa ->
+            prepareBootstrapFromScreenAssistant(context, sa, defaultSecretBox)
         }
     }
 
@@ -92,6 +97,14 @@ internal object AiModelPoolStore {
         prefs: SharedPreferences,
         fallbackSaConfig: ScreenAssistantConfig? = null,
         bootstrapProvider: (ScreenAssistantConfig) -> AiModelPoolConfig = { AiModelPoolConfig() }
+    ): AiModelPoolConfig = loadFromPrefsWithKeys(prefs, fallbackSaConfig) { sa ->
+        BootstrapMigrationBundle(bootstrapProvider(sa))
+    }
+
+    internal fun loadFromPrefsWithKeys(
+        prefs: SharedPreferences,
+        fallbackSaConfig: ScreenAssistantConfig? = null,
+        bootstrapProvider: (ScreenAssistantConfig) -> BootstrapMigrationBundle = { BootstrapMigrationBundle(AiModelPoolConfig()) }
     ): AiModelPoolConfig {
         rememberFallbackSaConfig(fallbackSaConfig)
         synchronized(lock) {
@@ -118,16 +131,35 @@ internal object AiModelPoolStore {
             diskConfigCorrupt = false
             val effectiveFallback = fallbackSaConfig ?: lastFallbackSaConfig
             if (!loadedOnce && effectiveFallback != null) {
-                val migrated = bootstrapProvider(effectiveFallback)
-                if (migrated.profiles.isNotEmpty()) {
-                    val saved = persistConfigLocked(prefs, migrated)
+                val bundle = bootstrapProvider(effectiveFallback)
+                if (bundle.config.profiles.isNotEmpty()) {
+                    val saved = persistBootstrapBundleLocked(prefs, bundle)
                     loadedOnce = true
-                    return if (saved) migrated else _config.value
+                    return if (saved) bundle.config else _config.value
                 }
             }
             loadedOnce = true
             return _config.value
         }
+    }
+
+    private fun persistBootstrapBundleLocked(prefs: SharedPreferences, bundle: BootstrapMigrationBundle): Boolean {
+        val editor = prefs.edit()
+            .putString(KEY_CONFIG_JSON, json.encodeToString(AiModelPoolConfig.serializer(), bundle.config))
+        bundle.encryptedKeysByProfileId.forEach { (profileId, encrypted) ->
+            editor.putString(KEY_API_PREFIX + profileId, encrypted)
+        }
+        if (!editor.commit()) {
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.AI_AGENT,
+                "AI_POOL_BOOTSTRAP_COMMIT_FAIL",
+                "从识屏助手原子迁移模型池与密钥失败，未遗留孤儿密钥"
+            )
+            return false
+        }
+        diskConfigCorrupt = false
+        _config.value = bundle.config
+        return true
     }
 
     fun ensureLoaded(context: Context, fallbackSaConfig: ScreenAssistantConfig? = null): AiModelPoolConfig {
@@ -146,6 +178,9 @@ internal object AiModelPoolStore {
     fun updateConfig(context: Context, transform: (AiModelPoolConfig) -> AiModelPoolConfig): AiModelPoolConfig =
         updateConfigInPrefs(prefs(context), loadCurrent = { ensureLoaded(context) }, transform = transform)
 
+    fun tryUpdateConfig(context: Context, transform: (AiModelPoolConfig) -> AiModelPoolConfig): Boolean =
+        tryUpdateConfigInPrefs(prefs(context), loadCurrent = { ensureLoaded(context) }, transform = transform)
+
     internal fun updateConfigInPrefs(
         prefs: SharedPreferences,
         loadCurrent: () -> AiModelPoolConfig = { if (loadedOnce) _config.value else loadFromPrefs(prefs) },
@@ -159,6 +194,22 @@ internal object AiModelPoolStore {
             }
             val next = transform(cur)
             return if (persistConfigLocked(prefs, next)) next else _config.value
+        }
+    }
+
+    internal fun tryUpdateConfigInPrefs(
+        prefs: SharedPreferences,
+        loadCurrent: () -> AiModelPoolConfig = { if (loadedOnce) _config.value else loadFromPrefs(prefs) },
+        transform: (AiModelPoolConfig) -> AiModelPoolConfig
+    ): Boolean {
+        synchronized(lock) {
+            val cur = loadCurrent()
+            if (diskConfigCorrupt) {
+                logCorruptWriteBlocked()
+                return false
+            }
+            val next = transform(cur)
+            return persistConfigLocked(prefs, next)
         }
     }
 
@@ -342,24 +393,34 @@ internal object AiModelPoolStore {
         )
     }
 
-    private fun bootstrapFromScreenAssistant(context: Context, sa: ScreenAssistantConfig): AiModelPoolConfig {
+    internal fun prepareBootstrapBundle(
+        sa: ScreenAssistantConfig,
+        llmKey: String,
+        visionKey: String,
+        secretBox: SecretBox = defaultSecretBox
+    ): BootstrapMigrationBundle {
         val profiles = mutableListOf<AiProviderProfile>()
-        val llmKey = ScreenAssistantSecretStore.getLlmApiKey(context)
-        val visionKey = ScreenAssistantSecretStore.getVisionLlmApiKey(context)
-        if (llmKey.isNotBlank() && sa.llmBaseUrl.isNotBlank()) {
+        val encryptedKeys = linkedMapOf<String, String>()
+        val cleanLlmKey = llmKey.trim()
+        if (cleanLlmKey.isNotEmpty() && sa.llmBaseUrl.isNotBlank()) {
             val id = "migrated_llm"
             val model = sa.llmModel.trim().ifBlank { "gpt-4o-mini" }
-            if (setApiKey(context, id, llmKey)) {
+            val enc = secretBox.encryptOrNull(cleanLlmKey)
+            if (enc != null) {
+                encryptedKeys[id] = enc
                 profiles += AiProviderProfile(
                     id, "识屏翻译迁移接口", sa.llmBaseUrl.trim(), listOf(model), model,
                     supportsVision = false, supportsTools = true
                 )
             }
         }
-        if (visionKey.isNotBlank() && sa.visionLlmBaseUrl.isNotBlank()) {
+        val cleanVisionKey = visionKey.trim()
+        if (cleanVisionKey.isNotEmpty() && sa.visionLlmBaseUrl.isNotBlank()) {
             val id = "migrated_vision"
             val model = sa.visionLlmModel.trim().ifBlank { "gpt-4o-mini" }
-            if (setApiKey(context, id, visionKey)) {
+            val enc = secretBox.encryptOrNull(cleanVisionKey)
+            if (enc != null) {
+                encryptedKeys[id] = enc
                 profiles += AiProviderProfile(
                     id, "视觉 OCR 迁移接口", sa.visionLlmBaseUrl.trim(), listOf(model), model,
                     supportsVision = true, supportsTools = true
@@ -368,7 +429,7 @@ internal object AiModelPoolStore {
         }
         val first = profiles.firstOrNull()
         val vision = profiles.firstOrNull { it.supportsVision } ?: first
-        return AiModelPoolConfig(
+        val cfg = AiModelPoolConfig(
             profiles = profiles,
             activeAgentProfileId = first?.id.orEmpty(),
             activeAgentModel = first?.selectedModel.orEmpty(),
@@ -377,7 +438,19 @@ internal object AiModelPoolStore {
             activeVisionProfileId = vision?.id.orEmpty(),
             activeVisionModel = vision?.selectedModel.orEmpty()
         )
+        return BootstrapMigrationBundle(cfg, encryptedKeys)
     }
+
+    private fun prepareBootstrapFromScreenAssistant(
+        context: Context,
+        sa: ScreenAssistantConfig,
+        secretBox: SecretBox
+    ): BootstrapMigrationBundle = prepareBootstrapBundle(
+        sa = sa,
+        llmKey = ScreenAssistantSecretStore.getLlmApiKey(context),
+        visionKey = ScreenAssistantSecretStore.getVisionLlmApiKey(context),
+        secretBox = secretBox
+    )
 }
 
 internal fun getAiPoolApiKeyFromPrefs(
@@ -438,6 +511,14 @@ internal fun updateAiDailyCostAlerts(context: Context, alertCny: Double, alertUs
             dailyCostAlertUsd = alertUsd.takeIf { v -> v.isFinite() && v >= 0.0 } ?: 0.0
         )
     }
+
+internal fun saveAiDailyCostAlerts(context: Context, alertCny: Double, alertUsd: Double): Boolean {
+    val safeCny = alertCny.takeIf { v -> v.isFinite() && v >= 0.0 } ?: 0.0
+    val safeUsd = alertUsd.takeIf { v -> v.isFinite() && v >= 0.0 } ?: 0.0
+    return AiModelPoolStore.tryUpdateConfig(context) { cur ->
+        cur.copy(dailyCostAlertCny = safeCny, dailyCostAlertUsd = safeUsd)
+    }
+}
 
 internal fun upsertAiModelOverride(
     context: Context,

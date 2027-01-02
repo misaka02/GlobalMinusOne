@@ -44,7 +44,14 @@ internal object ScreenAssistantSecretStore {
         val raw = prefs.getString(keyName, "").orEmpty()
         if (raw.isBlank()) return ""
         if (!SecretCipherEnvelope.isEncrypted(raw)) {
-            setSecretInPrefs(prefs, keyName, raw, secretBox)
+            val migrated = setSecretInPrefs(prefs, keyName, raw, secretBox)
+            if (!migrated) {
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.OCR,
+                    "SA_SECRET_MIGRATION_FAIL",
+                    "明文密钥加密迁移失败(key=$keyName)，已保留原值待下次重试"
+                )
+            }
             return raw.trim()
         }
         return secretBox.decryptResult(raw).getOrNull().orEmpty()

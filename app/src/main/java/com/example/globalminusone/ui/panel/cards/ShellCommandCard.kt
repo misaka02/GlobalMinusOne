@@ -46,6 +46,20 @@ internal fun clearPendingJobIfCurrent(currentPending: Job?, finishedJob: Job?): 
 internal fun isShellExecutionSuccess(result: AppShellResult?): Boolean =
     result?.status == ShellExecutionStatus.COMPLETED && result.exitCode == 0 && !result.timedOut
 
+internal fun formatShellExecutionStatus(result: AppShellResult): String = when (result.status) {
+    ShellExecutionStatus.COMPLETED -> when {
+        isShellExecutionSuccess(result) -> "执行成功 · 退出码 0 (${result.elapsedMs}ms)"
+        result.timedOut -> "执行超时 (${result.elapsedMs}ms)"
+        result.exitCode != null -> "退出码 ${result.exitCode} (${result.elapsedMs}ms)"
+        else -> "未能完成执行"
+    }
+    ShellExecutionStatus.NON_ZERO_EXIT -> "退出码 ${result.exitCode} (${result.elapsedMs}ms)"
+    ShellExecutionStatus.TIMED_OUT -> "执行超时 (${result.elapsedMs}ms)"
+    ShellExecutionStatus.OUTPUT_LIMIT_EXCEEDED -> "输出超限已中止 (${result.elapsedMs}ms)"
+    ShellExecutionStatus.CANCELLED -> "已取消执行"
+    ShellExecutionStatus.ERROR -> "未能完成执行"
+}
+
 @Composable
 internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
     val context = LocalContext.current
@@ -56,12 +70,15 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
     val mustConfirm = spec.requireConfirm || highRisk
     val isCompactTile = LocalContainerGridIconCell.current || spec.preferCompactTile || (item.w <= 10 && item.h <= 8)
 
-    var showOutputDialog by remember { mutableStateOf(false) }
-    var showConfirmDialog by remember { mutableStateOf(false) }
-    var lastResult by remember { mutableStateOf<AppShellResult?>(null) }
-    var lastStatus by remember { mutableStateOf("") }
-    var lastOutput by remember { mutableStateOf("") }
-    var pending by remember { mutableStateOf<Job?>(null) }
+    var showOutputDialog by remember(item.id) { mutableStateOf(false) }
+    var showConfirmDialog by remember(item.id) { mutableStateOf(false) }
+    var lastResult by remember(item.id) { mutableStateOf<AppShellResult?>(null) }
+    var lastStatus by remember(item.id) { mutableStateOf("") }
+    var lastOutput by remember(item.id) { mutableStateOf("") }
+    var pending by remember(item.id) { mutableStateOf<Job?>(null) }
+    DisposableEffect(item.id) {
+        onDispose { pending?.cancel() }
+    }
 
     fun launchExecution(openDialog: Boolean = spec.showOutputDialog || !isCompactTile) {
         if (spec.command.isBlank()) {
@@ -97,17 +114,10 @@ internal fun ShellCommandCard(item: ComponentItem, enabled: Boolean) {
                 }
                 if (pending !== currentJob) return@launch
                 lastResult = res
-                lastStatus = when (res.status) {
-                    ShellExecutionStatus.COMPLETED -> "执行成功 · 退出码 0 (${res.elapsedMs}ms)"
-                    ShellExecutionStatus.NON_ZERO_EXIT -> "退出码 ${res.exitCode} (${res.elapsedMs}ms)"
-                    ShellExecutionStatus.TIMED_OUT -> "执行超时 (${res.elapsedMs}ms)"
-                    ShellExecutionStatus.OUTPUT_LIMIT_EXCEEDED -> "输出超限已中止 (${res.elapsedMs}ms)"
-                    ShellExecutionStatus.CANCELLED -> "已取消执行"
-                    ShellExecutionStatus.ERROR -> "未能完成执行"
-                }
+                lastStatus = formatShellExecutionStatus(res)
                 lastOutput = res.output.ifBlank { "（无标准输出）" }
                 if (!openDialog) {
-                    if (res.status == ShellExecutionStatus.COMPLETED) {
+                    if (isShellExecutionSuccess(res)) {
                         val firstLine = res.output.lineSequence().firstOrNull { it.isNotBlank() }?.take(60)
                         Toast.makeText(
                             context,

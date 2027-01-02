@@ -43,8 +43,10 @@ import com.example.globalminusone.ui.shared.GmoHairlineDivider
 import com.example.globalminusone.ui.shared.GmoSectionCard
 import com.example.globalminusone.ui.shared.WorkspaceDialogFrame
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
@@ -72,7 +74,7 @@ internal fun AppUpdateSettingsCard() {
         onCheck = state::checkNow, onOpenChannel = { showChannelDialog = true },
         onToggleDaily = state::toggleDaily, onOpenMirror = { showMirrorDialog = true },
         onDownload = state::downloadRelease, onCancelDownload = state::cancelDownload,
-        onInstallReady = { apk -> launchVerifiedApkInstall(context, apk) }
+        onInstallReady = state::installDownloadedApk
     )
     AppUpdateSettingsDialogs(
         prefs = state.prefs, showChannel = showChannelDialog, showMirror = showMirrorDialog,
@@ -95,6 +97,8 @@ private class AppUpdateCardState(
     var downloadJob by mutableStateOf<Job?>(null)
     var downloadProgress by mutableFloatStateOf(0f)
     var downloadedApk by mutableStateOf<File?>(null)
+    private var resumeApkVerifyJob: Job? = null
+    private var installVerifyJob: Job? = null
 
     fun checkNow() {
         if (checking || downloadJob != null) return
@@ -155,24 +159,64 @@ private class AppUpdateCardState(
 
     fun refreshOnResume() {
         prefs = AppUpdateManager.loadPreferences(context)
-        if (downloadedApk != null && downloadedApk?.isFile != true) {
-            downloadedApk = null
+        val candidate = downloadedApk ?: return
+        resumeApkVerifyJob?.cancel()
+        resumeApkVerifyJob = scope.launch {
+            val exists = withContext(Dispatchers.IO) { candidate.isFile }
+            if (!exists && downloadedApk === candidate) {
+                downloadedApk = null
+            }
+        }
+    }
+
+    fun installDownloadedApk(apk: File) {
+        if (checking || downloadJob?.isActive == true || installVerifyJob?.isActive == true) return
+        installVerifyJob = scope.launch {
+            val exists = withContext(Dispatchers.IO) { apk.isFile }
+            if (exists) {
+                launchVerifiedApkInstall(context, apk)
+            } else {
+                if (downloadedApk === apk) downloadedApk = null
+                statusText = "已下载的安装包已被清理，请重新下载"
+                Toast.makeText(context, "安装包已不存在，请重新下载", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
     fun cancelDownload() { downloadJob?.cancel() }
-    fun toggleDaily(enabled: Boolean) { prefs = AppUpdateManager.savePreferences(context, autoCheckDaily = enabled) }
+    fun toggleDaily(enabled: Boolean) {
+        scope.launch {
+            runCatchingCancellable { AppUpdateManager.savePreferencesAsync(context, autoCheckDaily = enabled) }
+                .onSuccess { prefs = it }
+                .onFailure { Toast.makeText(context, it.message ?: "保存更新配置失败", Toast.LENGTH_LONG).show() }
+        }
+    }
     fun selectChannel(ch: AppUpdateChannel) {
-        prefs = AppUpdateManager.savePreferences(context, channel = ch)
-        availableRelease = null; downloadedApk = null
+        scope.launch {
+            runCatchingCancellable { AppUpdateManager.savePreferencesAsync(context, channel = ch) }
+                .onSuccess {
+                    prefs = it
+                    availableRelease = null; downloadedApk = null
+                }
+                .onFailure { Toast.makeText(context, it.message ?: "切换更新通道失败", Toast.LENGTH_LONG).show() }
+        }
     }
     fun saveMirror(raw: String): String? = runCatching {
-        AppUpdateManager.savePreferences(context, rawMirrorPrefix = raw)
+        com.example.globalminusone.system.update.GitHubReleaseApiClient.normalizeMirrorPrefix(raw)
     }.fold(
-        onSuccess = {
-            prefs = it
-            val msg = if (it.mirrorPrefix.isBlank()) "已恢复直连官方源" else "已保存 HTTPS 加速前缀"
-            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        onSuccess = { normalized ->
+            scope.launch {
+                runCatchingCancellable { AppUpdateManager.savePreferencesAsync(context, rawMirrorPrefix = normalized) }
+                    .onSuccess {
+                        prefs = it
+                        val msg = if (it.mirrorPrefix.isBlank()) "已恢复直连官方源" else "已保存 HTTPS 加速前缀"
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                    .onFailure {
+                        val errMsg = it.message?.takeIf { m -> m.isNotBlank() } ?: "代理地址保存失败"
+                        Toast.makeText(context, errMsg, Toast.LENGTH_LONG).show()
+                    }
+            }
             null
         },
         onFailure = {
@@ -328,7 +372,7 @@ private fun AppUpdateReleasePanel(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             when {
                 downloading -> SyncActionButton("取消下载", onCancelDownload)
-                downloadedApk != null && downloadedApk.isFile ->
+                downloadedApk != null ->
                     SyncActionButton("立即安装更新", { onInstallReady(downloadedApk) }, enabled = !checking, style = SYNC_BTN_FILLED)
                 else -> SyncActionButton("下载并校验安装", onDownload, enabled = !checking && !downloading, style = SYNC_BTN_FILLED)
             }

@@ -59,7 +59,9 @@ internal object GitHubReleaseApiClient : GitHubHttpClient {
         var current = url
         repeat(5) {
             val uri = URI(current)
-            require(uri.scheme.equals("https", true) && !uri.host.isNullOrBlank()) { "仅支持 HTTPS 资源请求" }
+            require(uri.scheme.equals("https", true) && uri.rawUserInfo == null && !uri.host.isNullOrBlank()) {
+                "仅支持不含账号密码的 HTTPS 资源请求"
+            }
             val conn = openGetConnection(current, uri, accept, authorizationHeader)
             try {
                 val code = conn.responseCode
@@ -206,6 +208,7 @@ internal object GitHubReleaseApiClient : GitHubHttpClient {
         maxBytes: Long,
         exactBytes: Long? = null,
         label: String = "文件",
+        isCancelled: () -> Boolean = { false },
         onProgress: (Long) -> Unit = {}
     ): Pair<Long, String> {
         val md = MessageDigest.getInstance("SHA-256")
@@ -214,7 +217,9 @@ internal object GitHubReleaseApiClient : GitHubHttpClient {
         var lastTick = -1L
         dest.outputStream().use { out ->
             while (true) {
+                if (isCancelled()) throw CancellationException("Download cancelled")
                 val n = input.read(buf)
+                if (isCancelled()) throw CancellationException("Download cancelled")
                 if (n < 0) break
                 total += n
                 check(total <= maxBytes) { "$label 大于指定长度" }
@@ -225,6 +230,7 @@ internal object GitHubReleaseApiClient : GitHubHttpClient {
                     onProgress(total)
                 }
             }
+            if (isCancelled()) throw CancellationException("Download cancelled")
             if (exactBytes != null) check(total == exactBytes) { "$label 大小不匹配" }
             out.fd.sync()
         }

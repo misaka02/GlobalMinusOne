@@ -118,6 +118,8 @@ class FileManagerIo(
 
     fun cachedDuplicates(location: BrowserLocation): List<DuplicateFileGroup>? = analyzer.cachedDuplicates(location)
 
+    fun cachedDuplicateScan(location: BrowserLocation): DuplicateScanResult? = analyzer.cachedDuplicateScan(location)
+
     suspend fun volumes(): List<StorageVolumeInfo> = withContext(ioDispatcher) {
         val manager = app.getSystemService(Context.STORAGE_SERVICE) as StorageManager
         manager.storageVolumes.map { volume ->
@@ -209,6 +211,13 @@ class FileManagerIo(
         maxFileBytes: Long = 128L * 1024 * 1024,
         onProgress: suspend (FileScanProgress) -> Unit = {}
     ): List<DuplicateFileGroup> = analyzer.findDuplicateFiles(location, force, maxFileBytes, onProgress)
+
+    suspend fun findDuplicateFilesDetailed(
+        location: BrowserLocation,
+        force: Boolean = false,
+        maxFileBytes: Long = 128L * 1024 * 1024,
+        onProgress: suspend (FileScanProgress) -> Unit = {}
+    ): DuplicateScanResult = analyzer.findDuplicateFilesDetailed(location, force, maxFileBytes, onProgress)
 
     /** A page is a display bound only; continuation resumes without re-walking earlier files. */
     suspend fun search(
@@ -475,7 +484,7 @@ class FileManagerIo(
         else resolver.openOutputStream(uri(location, true), "w") ?: error("无法写入目标文件")
 
     private suspend fun openReadableStream(location: BrowserLocation): InputStream =
-        if (location.rootAccess) RootFileIo.read(location, 32 * 1024 * 1024).inputStream()
+        if (location.rootAccess) RootFileIo.openStream(location, 32L * 1024 * 1024)
         else input(location)
 
     suspend fun readText(entry: BrowserEntry): EditableFileText = textService.readText(entry)

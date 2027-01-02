@@ -60,7 +60,8 @@ internal sealed interface GoogleOAuthCallbackEvent {
         val codeVerifier: String,
         val clientId: String,
         val redirectUri: String,
-        override val eventId: Long
+        override val eventId: Long,
+        val authEpoch: Long = 0L
     ) : GoogleOAuthCallbackEvent
 
     data class Failed(val reason: String, override val eventId: Long) : GoogleOAuthCallbackEvent
@@ -100,7 +101,16 @@ internal object GoogleDriveAuthStore {
 
     fun builtInClientId(): String = BuildConfig.GDRIVE_DEFAULT_CLIENT_ID.trim()
     private val eventSeq = AtomicLong(0L)
+    private var authEpoch: Long = 0L
     private var pendingSession: PendingGoogleOAuthSession? = null
+
+    fun currentAuthEpoch(): Long = synchronized(stateLock) { authEpoch }
+
+    fun invalidateAuthEpoch(): Long = synchronized(stateLock) {
+        pendingSession = null
+        _callbackEvent.value = null
+        ++authEpoch
+    }
 
     private val _metadataVersion = MutableStateFlow(0L)
     val metadataVersion: StateFlow<Long> = _metadataVersion.asStateFlow()
@@ -170,6 +180,7 @@ internal object GoogleDriveAuthStore {
             createdAtMs = nowMs
         )
         synchronized(stateLock) {
+            ++authEpoch
             pendingSession = session
             _callbackEvent.value = null
             if (context != null) persistPendingSessionLocked(context, secretBox, session)
@@ -248,17 +259,22 @@ internal object GoogleDriveAuthStore {
             )
             return false
         }
-        synchronized(stateLock) {
+        val capturedEpoch = synchronized(stateLock) {
             if (pendingSession == session) pendingSession = null
             if (context != null) clearPersistedPendingSessionLocked(context)
+            authEpoch
         }
-        _callbackEvent.value = buildOAuthCallbackOutcome(
+        val outcome = buildOAuthCallbackOutcome(
             session = session,
             code = code,
             error = error,
             errorDescription = errorDescription,
             eventId = eventSeq.incrementAndGet()
         )
+        _callbackEvent.value = when (outcome) {
+            is GoogleOAuthCallbackEvent.CodeReceived -> outcome.copy(authEpoch = capturedEpoch)
+            is GoogleOAuthCallbackEvent.Failed -> outcome
+        }
         return true
     }
 
@@ -271,6 +287,7 @@ internal object GoogleDriveAuthStore {
 
     internal fun resetPendingSessionForTest() {
         synchronized(stateLock) {
+            authEpoch = 0L
             pendingSession = null
             _callbackEvent.value = null
         }
@@ -309,7 +326,9 @@ internal object GoogleDriveAuthStore {
         AndroidKeyStoreSecretBox.putOrRemove(editor, KEY_CLIENT_SECRET_ENC, encSecret)
         AndroidKeyStoreSecretBox.putOrRemove(editor, KEY_PASSPHRASE_ENC, encPhrase)
         if (cleanClientId != prevClientId) {
+            ++authEpoch
             pendingSession = null
+            _callbackEvent.value = null
             editor.remove(KEY_REFRESH_TOKEN_ENC)
                 .remove(KEY_ACCESS_TOKEN_ENC)
                 .remove(KEY_ACCESS_EXPIRES_MS)
@@ -327,18 +346,37 @@ internal object GoogleDriveAuthStore {
         accessToken: String,
         expiresAtMs: Long,
         refreshToken: String? = null
-    ): Boolean = synchronized(stateLock) {
+    ): Boolean = saveTokensIfEpochMatches(
+        context = context,
+        accessToken = accessToken,
+        expiresAtMs = expiresAtMs,
+        refreshToken = refreshToken,
+        expectedEpoch = null
+    ) == CloudAuthWriteOutcome.SAVED
+
+    fun saveTokensIfEpochMatches(
+        context: Context,
+        accessToken: String,
+        expiresAtMs: Long,
+        refreshToken: String? = null,
+        expectedEpoch: Long?
+    ): CloudAuthWriteOutcome = synchronized(stateLock) {
+        if (expectedEpoch != null && authEpoch != expectedEpoch) return@synchronized CloudAuthWriteOutcome.STALE_EPOCH
         val prefs = AppPrefs.open(context, AppPrefs.GOOGLE_DRIVE_SYNC)
-        val encAccess = secretBox.encryptOrNull(accessToken) ?: return false
+        val encAccess = secretBox.encryptOrNull(accessToken) ?: return@synchronized CloudAuthWriteOutcome.FAILED
         val encRefresh = if (refreshToken != null) {
-            secretBox.encryptOrNull(refreshToken) ?: return false
+            secretBox.encryptOrNull(refreshToken) ?: return@synchronized CloudAuthWriteOutcome.FAILED
         } else null
         val editor = prefs.edit().putLong(KEY_ACCESS_EXPIRES_MS, expiresAtMs)
         AndroidKeyStoreSecretBox.putOrRemove(editor, KEY_ACCESS_TOKEN_ENC, encAccess)
         if (encRefresh != null) AndroidKeyStoreSecretBox.putOrRemove(editor, KEY_REFRESH_TOKEN_ENC, encRefresh)
         val ok = editor.commit()
-        if (ok) _metadataVersion.update { it + 1L }
-        ok
+        if (ok) {
+            _metadataVersion.update { it + 1L }
+            CloudAuthWriteOutcome.SAVED
+        } else {
+            CloudAuthWriteOutcome.FAILED
+        }
     }
 
     fun updateLastSyncMetadata(
@@ -359,7 +397,9 @@ internal object GoogleDriveAuthStore {
     }
 
     fun clearTokens(context: Context): Boolean = synchronized(stateLock) {
+        ++authEpoch
         pendingSession = null
+        _callbackEvent.value = null
         val prefs = AppPrefs.open(context, AppPrefs.GOOGLE_DRIVE_SYNC)
         val ok = prefs.edit()
             .remove(KEY_REFRESH_TOKEN_ENC)

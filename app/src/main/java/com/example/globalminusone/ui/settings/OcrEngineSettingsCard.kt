@@ -66,7 +66,56 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
+internal data class OcrPackSwitchOutcome(
+    val succeeded: Boolean,
+    val message: String
+)
+
+internal fun resolveOcrPackSwitchOutcome(
+    packTitle: String,
+    saved: Boolean,
+    actionVerb: String
+): OcrPackSwitchOutcome = if (saved) {
+    val msg = when (actionVerb) {
+        "切换" -> "已切换为 $packTitle"
+        "下载" -> "已下载并启用 $packTitle"
+        "导入" -> "已导入并启用「$packTitle」"
+        else -> "已启用 $packTitle"
+    }
+    OcrPackSwitchOutcome(succeeded = true, message = msg)
+} else {
+    val msg = when (actionVerb) {
+        "切换" -> "切换模型「$packTitle」失败，当前配置未变更"
+        "下载" -> "已下载「$packTitle」，但保存启用配置失败，请检查存储或布局锁定状态"
+        "导入" -> "已导入「$packTitle」，但保存启用配置失败，请检查存储或布局锁定状态"
+        else -> "启用模型「$packTitle」失败，当前配置未变更"
+    }
+    OcrPackSwitchOutcome(succeeded = false, message = msg)
+}
+
+internal data class OcrInventorySnapshot(
+    val store: OcrModelStore,
+    val nativeInv: OcrModelStore.NativeInventory,
+    val models: List<OcrModelPack>,
+    val readyMap: Map<String, Boolean>
+)
+
+internal class OcrInventoryReloadGate {
+    private var latestRequestToken: Long = 0L
+
+    fun beginReload(): Long {
+        latestRequestToken += 1L
+        return latestRequestToken
+    }
+
+    fun shouldApply(token: Long): Boolean = token == latestRequestToken
+}
+
 internal class OcrTaskSlotCoordinator(private val scope: CoroutineScope) {
+    companion object {
+        const val BUSY_REJECTION_MESSAGE = "当前有 OCR 任务正在执行，请稍候再试"
+    }
+
     private var activeJob by mutableStateOf<Job?>(null)
     @Volatile
     private var activeToken: Long = 0L
@@ -76,14 +125,43 @@ internal class OcrTaskSlotCoordinator(private val scope: CoroutineScope) {
     var progressText by mutableStateOf("")
         private set
     var statusText by mutableStateOf("")
+    var statusIsError by mutableStateOf(false)
 
     val isBusy: Boolean get() = activeJob?.isActive == true
 
-    fun launch(block: suspend (reportProgress: (Float?, String) -> Unit) -> String): Boolean {
+    fun reportStatus(message: String, isError: Boolean = false) {
+        statusText = message
+        statusIsError = isError
+    }
+
+    fun launch(block: suspend (reportProgress: (Float?, String) -> Unit) -> String): Boolean =
+        launchWithOutcome { reportProgress ->
+            val msg = block(reportProgress)
+            false to msg
+        }
+
+    fun launchOrReportBusy(
+        busyMessage: String = BUSY_REJECTION_MESSAGE,
+        block: suspend (reportProgress: (Float?, String) -> Unit) -> String
+    ): Boolean = launch(block).also { started ->
+        if (!started) reportStatus(busyMessage, isError = true)
+    }
+
+    fun launchWithOutcomeOrReportBusy(
+        busyMessage: String = BUSY_REJECTION_MESSAGE,
+        block: suspend (reportProgress: (Float?, String) -> Unit) -> Pair<Boolean, String>
+    ): Boolean = launchWithOutcome(block).also { started ->
+        if (!started) reportStatus(busyMessage, isError = true)
+    }
+
+    fun launchWithOutcome(
+        block: suspend (reportProgress: (Float?, String) -> Unit) -> Pair<Boolean, String>
+    ): Boolean {
         if (activeJob?.isActive == true) return false
         val myToken = activeToken + 1L
         activeToken = myToken
         statusText = ""
+        statusIsError = false
         progressText = ""
         downloadProgress = null
         val reportProgress: (Float?, String) -> Unit = { frac, text ->
@@ -94,14 +172,16 @@ internal class OcrTaskSlotCoordinator(private val scope: CoroutineScope) {
         }
         val launched = scope.launch {
             try {
-                val result = runCatchingCancellable { block(reportProgress) }.getOrElse { err ->
-                    err.message ?: "OCR 操作失败"
+                val (isErr, result) = runCatchingCancellable { block(reportProgress) }.getOrElse { err ->
+                    true to (err.message ?: "OCR 操作失败")
                 }
                 if (activeToken == myToken) {
+                    statusIsError = isErr
                     statusText = result
                 }
             } catch (c: CancellationException) {
                 if (activeToken == myToken) {
+                    statusIsError = false
                     statusText = "操作已取消"
                 }
                 throw c
@@ -120,7 +200,14 @@ internal class OcrTaskSlotCoordinator(private val scope: CoroutineScope) {
     }
 
     fun cancel() {
-        activeJob?.cancel()
+        val job = activeJob ?: return
+        activeToken += 1L
+        activeJob = null
+        progressText = ""
+        downloadProgress = null
+        statusIsError = false
+        statusText = "操作已取消"
+        job.cancel()
     }
 }
 
@@ -130,7 +217,7 @@ internal fun OcrEngineSettingsCard(
     config: ScreenAssistantConfig,
     allowRootPrivilege: Boolean,
     probeNonce: Int,
-    onSelectPack: (String) -> Unit
+    onSelectPack: (String) -> Boolean
 ) {
     val colors = GmoTheme.colors
     val app = LocalContext.current.applicationContext
@@ -140,11 +227,13 @@ internal fun OcrEngineSettingsCard(
     var models by remember { mutableStateOf<List<OcrModelPack>>(emptyList()) }
     var readyMap by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
     val taskSlot = remember(scope) { OcrTaskSlotCoordinator(scope) }
+    val reloadGate = remember { OcrInventoryReloadGate() }
 
     var showMirrorDialog by remember { mutableStateOf(false) }
     var mirrorInput by remember { mutableStateOf(GitHubMirrorPrefixStore.getMirrorPrefix(app)) }
     var mirrorDialogError by remember { mutableStateOf<String?>(null) }
     var showImportOnnxDialog by remember { mutableStateOf(false) }
+    var importOnnxError by remember { mutableStateOf<String?>(null) }
     var confirmDeleteEngine by remember { mutableStateOf(false) }
     var pendingDeleteModel by remember { mutableStateOf<OcrModelPack?>(null) }
     var importRecUri by remember { mutableStateOf<Uri?>(null) }
@@ -153,15 +242,20 @@ internal fun OcrEngineSettingsCard(
     var importTitle by remember { mutableStateOf("") }
 
     suspend fun reloadAll() {
-        withContext(Dispatchers.IO) {
-            val s = store ?: OcrModelStore(app).also { store = it }
+        val token = reloadGate.beginReload()
+        val currentStore = store
+        val snapshot = withContext(Dispatchers.IO) {
+            val s = currentStore ?: OcrModelStore(app)
             val n = s.nativeInventory()
             val all = s.allModels()
             val rMap = all.associate { it.id to s.isModelReady(it.id) }
-            nativeInv = n
-            models = all
-            readyMap = rMap
+            OcrInventorySnapshot(store = s, nativeInv = n, models = all, readyMap = rMap)
         }
+        if (!reloadGate.shouldApply(token)) return
+        store = snapshot.store
+        nativeInv = snapshot.nativeInv
+        models = snapshot.models
+        readyMap = snapshot.readyMap
     }
 
     LaunchedEffect(app, probeNonce) {
@@ -170,7 +264,7 @@ internal fun OcrEngineSettingsCard(
 
     val importNativeZip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
-            taskSlot.launch { reportProgress ->
+            taskSlot.launchOrReportBusy { reportProgress ->
                 reportProgress(null, "正在校验并导入 ARM64 原生引擎…")
                 val rec = (store ?: OcrModelStore(app)).importNativeRuntimeArchive(uri)
                 reloadAll()
@@ -225,7 +319,7 @@ internal fun OcrEngineSettingsCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 OcrActionPill("检查引擎", enabled = inv?.arm64Supported == true && !busy) {
-                    taskSlot.launch { reportProgress ->
+                    taskSlot.launchOrReportBusy { reportProgress ->
                         reportProgress(null, "正在检查原生 OCR 更新目录…")
                         val cat = (store ?: OcrModelStore(app)).refreshNative()
                         reloadAll()
@@ -237,7 +331,7 @@ internal fun OcrEngineSettingsCard(
                     enabled = inv?.arm64Supported == true && inv.revoked != true && !busy,
                     emphasized = true
                 ) {
-                    taskSlot.launch { reportProgress ->
+                    taskSlot.launchOrReportBusy { reportProgress ->
                         val rec = (store ?: OcrModelStore(app)).downloadNativeRuntime { name, count, total ->
                             val frac = if (total > 0L) (count.toFloat() / total).coerceIn(0f, 1f) else null
                             val pctText = if (total > 0L) "${(count * 100 / total).coerceIn(0, 100)}%" else "下载中…"
@@ -252,7 +346,7 @@ internal fun OcrEngineSettingsCard(
                 }
                 if (inv?.installed == true) {
                     OcrActionPill("真图自检", enabled = !busy && (rootReady || shizukuReady || allowRootPrivilege)) {
-                        taskSlot.launch { reportProgress ->
+                        taskSlot.launchOrReportBusy { reportProgress ->
                             val activePack = config.wasmOcrPackId.ifBlank { "ch_v5" }
                             reportProgress(null, "正在使用 $activePack 执行真图自检…")
                             runSelfTest(app, activePack, allowRootPrivilege)
@@ -264,7 +358,7 @@ internal fun OcrEngineSettingsCard(
                 }
                 if (!shizukuReady && ScreenCaptureHub.shizukuAvailable()) {
                     OcrActionPill("授权 Shizuku", enabled = !busy, emphasized = true) {
-                        taskSlot.launch {
+                        taskSlot.launchOrReportBusy {
                             val ok = ScreenCaptureHub.requestShizukuAuthorization()
                             reloadAll()
                             if (ok) "Shizuku 已授权" else "Shizuku 未授予权限"
@@ -315,7 +409,11 @@ internal fun OcrEngineSettingsCard(
                 Text(taskSlot.progressText, fontSize = 11.5.sp, color = colors.textSecondary)
             }
             if (taskSlot.statusText.isNotBlank()) {
-                Text(taskSlot.statusText, fontSize = 11.5.sp, color = colors.accentText)
+                Text(
+                    taskSlot.statusText,
+                    fontSize = 11.5.sp,
+                    color = if (taskSlot.statusIsError) colors.destructive else colors.accentText
+                )
             }
 
             GmoHairlineDivider(colors = colors)
@@ -341,6 +439,7 @@ internal fun OcrEngineSettingsCard(
                     importDetUri = null
                     importDictUri = null
                     importTitle = ""
+                    importOnnxError = null
                     showImportOnnxDialog = true
                 }
             }
@@ -373,18 +472,20 @@ internal fun OcrEngineSettingsCard(
                             enabled = !busy && !(ready && active),
                             onClick = {
                                 if (ready) {
-                                    onSelectPack(pack.id)
-                                    taskSlot.statusText = "已切换为 ${pack.title}"
+                                    val saved = onSelectPack(pack.id)
+                                    val outcome = resolveOcrPackSwitchOutcome(pack.title, saved, "切换")
+                                    taskSlot.reportStatus(outcome.message, isError = !outcome.succeeded)
                                 } else {
-                                    taskSlot.launch { reportProgress ->
+                                    taskSlot.launchWithOutcomeOrReportBusy { reportProgress ->
                                         (store ?: OcrModelStore(app)).downloadModel(pack.id) { name, count, total ->
                                             val frac = if (total > 0L) (count.toFloat() / total).coerceIn(0f, 1f) else null
                                             val pctText = if (total > 0L) "${(count * 100 / total).coerceIn(0, 100)}%" else "下载中…"
                                             reportProgress(frac, "下载 $name · $pctText")
                                         }
                                         reloadAll()
-                                        onSelectPack(pack.id)
-                                        "已下载并启用 ${pack.title}"
+                                        val saved = onSelectPack(pack.id)
+                                        val outcome = resolveOcrPackSwitchOutcome(pack.title, saved, "下载")
+                                        !outcome.succeeded to outcome.message
                                     }
                                 }
                             }
@@ -412,7 +513,7 @@ internal fun OcrEngineSettingsCard(
                 confirmLabel = "确认删除",
                 destructive = true,
                 onConfirm = {
-                    taskSlot.launch {
+                    taskSlot.launchOrReportBusy {
                         NativeOcrRunner.shutdownAndAwait()
                         (store ?: OcrModelStore(app)).deleteNativeRuntime()
                         reloadAll()
@@ -432,7 +533,7 @@ internal fun OcrEngineSettingsCard(
                 confirmLabel = "确认删除",
                 destructive = true,
                 onConfirm = {
-                    taskSlot.launch {
+                    taskSlot.launchOrReportBusy {
                         (store ?: OcrModelStore(app)).deleteModel(targetPack.id)
                         reloadAll()
                         "已删除模型「${targetPack.title}」"
@@ -457,12 +558,12 @@ internal fun OcrEngineSettingsCard(
                         GitHubMirrorPrefixStore.saveMirrorPrefix(app, mirrorInput)
                     }
                     if (outcome.saved) {
-                        taskSlot.statusText = outcome.message
+                        taskSlot.reportStatus(outcome.message, isError = false)
                         mirrorDialogError = null
                         showMirrorDialog = false
                     } else {
                         mirrorDialogError = outcome.message
-                        taskSlot.statusText = outcome.message
+                        taskSlot.reportStatus(outcome.message, isError = true)
                     }
                 }) { Text("保存", color = colors.accentText) }
             },
@@ -498,22 +599,39 @@ internal fun OcrEngineSettingsCard(
     if (showImportOnnxDialog) {
         WorkspaceDialogFrame(
             title = "导入本地 ONNX 模型",
-            onDismiss = { showImportOnnxDialog = false },
+            onDismiss = {
+                importOnnxError = null
+                showImportOnnxDialog = false
+            },
             scrollableContent = true,
             confirmButton = {
                 TextButton(enabled = importRecUri != null && !busy, onClick = {
                     val rec = importRecUri ?: return@TextButton
-                    showImportOnnxDialog = false
-                    taskSlot.launch { reportProgress ->
+                    val det = importDetUri
+                    val dict = importDictUri
+                    val title = importTitle
+                    val launched = taskSlot.launchWithOutcome { reportProgress ->
                         reportProgress(null, "正在校验并导入 ONNX 模型…")
-                        val pack = (store ?: OcrModelStore(app)).importLocalPaddleModel(rec, importDetUri, importDictUri, importTitle)
+                        val pack = (store ?: OcrModelStore(app)).importLocalPaddleModel(rec, det, dict, title)
                         reloadAll()
-                        onSelectPack(pack.id)
-                        "已导入并启用「${pack.title}」"
+                        val saved = onSelectPack(pack.id)
+                        val outcome = resolveOcrPackSwitchOutcome(pack.title, saved, "导入")
+                        !outcome.succeeded to outcome.message
+                    }
+                    if (launched) {
+                        importOnnxError = null
+                        showImportOnnxDialog = false
+                    } else {
+                        importOnnxError = OcrTaskSlotCoordinator.BUSY_REJECTION_MESSAGE
                     }
                 }) { Text("导入", color = colors.accentText) }
             },
-            dismissButton = { TextButton(onClick = { showImportOnnxDialog = false }) { Text("取消", color = colors.textSecondary) } }
+            dismissButton = {
+                TextButton(onClick = {
+                    importOnnxError = null
+                    showImportOnnxDialog = false
+                }) { Text("取消", color = colors.textSecondary) }
+            }
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 com.example.globalminusone.ui.shared.GmoTextField(
@@ -525,7 +643,10 @@ internal fun OcrEngineSettingsCard(
                     modifier = Modifier.fillMaxWidth()
                 )
                 com.example.globalminusone.ui.shared.GmoTonalButton(
-                    onClick = { pickRec.launch(arrayOf("*/*")) },
+                    onClick = {
+                        importOnnxError = null
+                        pickRec.launch(arrayOf("*/*"))
+                    },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(if (importRecUri == null) "1. 选择识别模型 (*rec*.onnx)" else "已选识别模型 ✓")
@@ -541,6 +662,9 @@ internal fun OcrEngineSettingsCard(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(if (importDictUri == null) "3. 选择字典 dict.txt (可选)" else "已选字典 ✓")
+                }
+                importOnnxError?.let { err ->
+                    Text(err, style = MaterialTheme.typography.bodySmall, color = colors.destructive)
                 }
             }
         }

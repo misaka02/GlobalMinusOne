@@ -14,9 +14,17 @@ import androidx.compose.ui.Modifier
 import com.example.globalminusone.data.resolvedModalMenuMs
 import com.example.globalminusone.ui.motion.AnimatedOverlayPresence
 
+internal enum class PortalLayerTier {
+    /** Anchored folders and container popups: above panel cards, below editor modals. */
+    CONTAINER_POPUP,
+    /** Context action sheets and inspector sheets: above open folders and editor sheets. */
+    FLOATING_OVERLAY
+}
+
 internal class PortalLayer(
     val key: Any,
     val animated: Boolean = false,
+    val tier: PortalLayerTier = PortalLayerTier.CONTAINER_POPUP,
     content: @Composable () -> Unit
 ) {
     var content by mutableStateOf(content)
@@ -33,20 +41,39 @@ internal class PanelOverlayPortalState {
 
     fun contains(key: Any): Boolean = _entries.any { it.key == key }
 
-    fun upsert(key: Any, content: @Composable () -> Unit) = upsert(key, animated = false, content = content)
+    fun hasEntriesForTier(tier: PortalLayerTier): Boolean = _entries.any { it.tier == tier }
 
-    fun upsert(key: Any, animated: Boolean, content: @Composable () -> Unit) {
+    fun upsert(
+        key: Any,
+        content: @Composable () -> Unit
+    ) = upsert(key, animated = false, tier = PortalLayerTier.CONTAINER_POPUP, content = content)
+
+    fun upsert(
+        key: Any,
+        animated: Boolean,
+        tier: PortalLayerTier = PortalLayerTier.CONTAINER_POPUP,
+        bringToFront: Boolean = false,
+        content: @Composable () -> Unit
+    ) {
         val index = _entries.indexOfFirst { it.key == key }
         if (index >= 0) {
             val existing = _entries[index]
-            if (existing.animated == animated) {
+            val shouldPromote = bringToFront || !existing.visible || existing.tier != tier
+            val target = if (existing.animated == animated && existing.tier == tier) {
                 existing.content = content
                 existing.visible = true
+                existing
             } else {
-                _entries[index] = PortalLayer(key, animated, content)
+                PortalLayer(key, animated, tier, content)
+            }
+            if (shouldPromote && index != _entries.lastIndex) {
+                _entries.removeAt(index)
+                _entries.add(target)
+            } else if (target !== existing) {
+                _entries[index] = target
             }
         } else {
-            _entries.add(PortalLayer(key, animated, content))
+            _entries.add(PortalLayer(key, animated, tier, content))
         }
     }
 
@@ -76,11 +103,16 @@ internal class PanelOverlayPortalState {
 internal val LocalPanelOverlayPortal = staticCompositionLocalOf<PanelOverlayPortalState?> { null }
 
 @Composable
-internal fun PanelOverlayPortalHost(state: PanelOverlayPortalState) {
-    if (!state.hasEntries) return
+internal fun PanelOverlayPortalHost(
+    state: PanelOverlayPortalState,
+    tier: PortalLayerTier? = null
+) {
+    val hasVisible = if (tier == null) state.hasEntries else state.hasEntriesForTier(tier)
+    if (!hasVisible) return
     val modalAnimMs = LocalPanelPalette.current.themeConfig.resolvedModalMenuMs()
     Box(Modifier.fillMaxSize()) {
         state.entries.forEach { layer ->
+            if (tier != null && layer.tier != tier) return@forEach
             key(layer.key) {
                 if (layer.animated) {
                     AnimatedOverlayPresence(

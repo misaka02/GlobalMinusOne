@@ -35,8 +35,11 @@ import com.example.globalminusone.data.policy.MAX_BALL_ALPHA
 import com.example.globalminusone.data.policy.MAX_BALL_RADIUS_DP
 import com.example.globalminusone.data.policy.MIN_BALL_ALPHA
 import com.example.globalminusone.data.policy.MIN_BALL_RADIUS_DP
+import com.example.globalminusone.data.policy.MainTriggerSyncMode
+import com.example.globalminusone.data.policy.MainTriggerSyncStatus
 import com.example.globalminusone.data.policy.SuspensionBallInteractionMode
 import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
+import com.example.globalminusone.data.policy.resolveMainTriggerSyncStatus
 import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.service.overlay.OverlayVisibilityPolicy
 import com.example.globalminusone.theme.GmoTheme
@@ -64,7 +67,13 @@ internal fun WorkspaceBallSection(
     val context = LocalContext.current
     val colors = GmoTheme.colors
     val latestConsume by rememberUpdatedState(onConsumePendingGroup)
-    val (ball, activeWay) = repository.collectStateSlice { it.suspensionBallConfig to it.triggerConfig.triggerWay }.value
+    val (ball, activeWay, syncStatus) = repository.collectStateSlice { state ->
+        Triple(
+            state.suspensionBallConfig,
+            state.triggerConfig.triggerWay,
+            resolveMainTriggerSyncStatus(state.triggerConfig, state.suspensionBallConfig, state.triggerSpots)
+        )
+    }.value
     var gestureTarget by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
     LaunchedEffect(initialGroup, jumpNonce, activeWay) {
@@ -92,7 +101,8 @@ internal fun WorkspaceBallSection(
             ball = ball,
             repository = repository,
             onOpenRealScreenDrag = { launchRealScreenTriggerZoneDrag(context, repository) },
-            onSelectAction = { gestureTarget = it }
+            onSelectAction = { gestureTarget = it },
+            syncStatus = syncStatus
         )
     }
 
@@ -113,12 +123,14 @@ internal fun LazyListScope.suspensionBallSettingsItems(
     ball: SuspensionBallConfig,
     repository: MinusOneRepository,
     onOpenRealScreenDrag: (() -> Unit)? = null,
-    onSelectAction: (String) -> Unit
+    onSelectAction: (String) -> Unit,
+    syncStatus: MainTriggerSyncStatus? = null
 ) {
+    val scopeBadge = if (syncStatus?.mode == MainTriggerSyncMode.PRIMARY_AND_CUSTOM) "仅作用于悬浮球主入口" else ""
     item { SuspensionBallLivePreview(config = ball) }
-    item { BallCoreBehaviorCard(ball, repository, onOpenRealScreenDrag) }
+    item { BallCoreBehaviorCard(ball, repository, onOpenRealScreenDrag, scopeBadge = scopeBadge) }
     item { BallInteractionCard(ball, repository, onSelectAction) }
-    item { BallAppearanceAndFadeCard(ball, repository) }
+    item { BallAppearanceAndFadeCard(ball, repository, scopeBadge = scopeBadge) }
     item { BallMouseCard(ball, repository) }
 }
 
@@ -148,7 +160,8 @@ private fun BallActivationStatusCard(currentWayLabel: String, onEnableBall: () -
 private fun BallCoreBehaviorCard(
     ball: SuspensionBallConfig,
     repository: MinusOneRepository,
-    onOpenRealScreenDrag: (() -> Unit)? = null
+    onOpenRealScreenDrag: (() -> Unit)? = null,
+    scopeBadge: String = ""
 ) {
     val sideModes = ShowSideMode.entries
     val lockSubtitle = when {
@@ -156,7 +169,7 @@ private fun BallCoreBehaviorCard(
         ball.interactionMode == SuspensionBallInteractionMode.SIMPLE_TAP -> "已固定位置（极简防误触模式下仅响应单击）"
         else -> "已固定位置，自定义手势长按动作已生效"
     }
-    WorkspaceSectionCard(title = "基础与位置锁定") {
+    WorkspaceSectionCard(title = "基础与位置锁定", badge = scopeBadge) {
         if (onOpenRealScreenDrag != null) {
             WorkspaceActionRow(
                 title = "在真实屏幕上拖拽定位悬浮球",
@@ -233,12 +246,16 @@ private fun BallInteractionCard(
 }
 
 @Composable
-private fun BallAppearanceAndFadeCard(ball: SuspensionBallConfig, repository: MinusOneRepository) {
+private fun BallAppearanceAndFadeCard(
+    ball: SuspensionBallConfig,
+    repository: MinusOneRepository,
+    scopeBadge: String = ""
+) {
     val colors = GmoTheme.colors
     var expandEffects by rememberSaveable { mutableStateOf(ball.breatheMode || ball.autoFadeSeconds > 0) }
     val safeRadius = ball.radiusDp.coerceIn(MIN_BALL_RADIUS_DP, MAX_BALL_RADIUS_DP)
     val safeAlpha = ball.alpha.coerceIn(MIN_BALL_ALPHA, MAX_BALL_ALPHA)
-    WorkspaceSectionCard(title = "外观与自动隐藏") {
+    WorkspaceSectionCard(title = "外观与自动隐藏", badge = scopeBadge) {
         WorkspaceSwitchRow("显示四点图标", ball.showIcon, { v -> repository.updateSuspensionBallConfig { it.copy(showIcon = v) } })
         WorkspaceSwitchRow("自动贴边吸附", ball.snapToEdge, { checked ->
             repository.updateSuspensionBallConfig {

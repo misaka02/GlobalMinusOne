@@ -227,6 +227,14 @@ fun ThemeAppearanceModal(
         if (exactTarget != null) exactTarget = null else onDismiss()
     }
 
+    val lastWriteFailToastMs = remember(scopeKey) { LongArray(1) }
+    fun reportThemeWriteFailure(label: String) {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastWriteFailToastMs[0] >= 1200L) {
+            lastWriteFailToastMs[0] = now
+            Toast.makeText(context, "${label}失败，请检查布局锁定状态后重试", Toast.LENGTH_SHORT).show()
+        }
+    }
     val rawUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Boolean = { fn ->
         if (activeSubPanelId != null) repository.updateSubPanelTheme(activeSubPanelId, fn)
         else repository.updateThemeConfig(fn)
@@ -237,8 +245,12 @@ fun ThemeAppearanceModal(
     val commitTheme: ((ThemeConfig) -> ThemeConfig) -> Unit = { fn ->
         val before = currentSnapshot()
         val nextTheme = fn(before.theme)
-        if (nextTheme != before.theme && rawUpdateTheme(fn)) {
-            undoStack.recordMutation(before, before.copy(theme = nextTheme))
+        if (nextTheme != before.theme) {
+            if (rawUpdateTheme(fn)) {
+                undoStack.recordMutation(before, before.copy(theme = nextTheme))
+            } else {
+                reportThemeWriteFailure("保存外观设置")
+            }
         }
     }
     val runPageMutationWithUndo: (() -> Boolean) -> Unit = { mutate ->
@@ -261,24 +273,38 @@ fun ThemeAppearanceModal(
             }
             if (applied) {
                 undoStack.recordDiscreteMutation(before, before.copy(theme = nextTheme))
+            } else {
+                reportThemeWriteFailure("应用外观预设")
             }
         }
     }
     val onSliderDragActive: (Boolean) -> Unit = { active ->
         if (active) undoStack.beginGesture(currentSnapshot()) else undoStack.endGesture(currentSnapshot())
     }
-    val applyRestoredSnapshot: (ThemeAppearanceUndoSnapshot) -> Unit = { restored ->
-        if (restored.theme != latestTheme) rawUpdateTheme { restored.theme }
-        val snapPage = restored.pageSnapshot
-        if (snapPage != null && snapPage != latestPage && snapPage.subPanelId == expectedScopeId.orEmpty()) {
-            repository.restorePageSnapshot(snapPage)
+    val applyRestoredSnapshot: (ThemeAppearanceUndoSnapshot) -> Boolean = { restored ->
+        val needTheme = restored.theme != latestTheme
+        val snapPage = restored.pageSnapshot?.takeIf {
+            it != latestPage && it.subPanelId == expectedScopeId.orEmpty()
+        }
+        if (!needTheme && snapPage == null) {
+            true
+        } else {
+            repository.restoreThemeAndPageSnapshot(
+                subPanelId = activeSubPanelId,
+                theme = if (needTheme) restored.theme else null,
+                pageSnapshot = snapPage
+            )
         }
     }
     val onUndo: () -> Unit = {
-        undoStack.undo(currentSnapshot())?.let(applyRestoredSnapshot)
+        if (!undoStack.undoIfApplied(currentSnapshot(), applyRestoredSnapshot) && undoStack.canUndo) {
+            Toast.makeText(context, "撤销更改失败，请检查布局锁定状态", Toast.LENGTH_SHORT).show()
+        }
     }
     val onRedo: () -> Unit = {
-        undoStack.redo(currentSnapshot())?.let(applyRestoredSnapshot)
+        if (!undoStack.redoIfApplied(currentSnapshot(), applyRestoredSnapshot) && undoStack.canRedo) {
+            Toast.makeText(context, "重做更改失败，请检查布局锁定状态", Toast.LENGTH_SHORT).show()
+        }
     }
 
     InspectorSheetContainer(
@@ -309,6 +335,7 @@ fun ThemeAppearanceModal(
             ) {
                 ThemeAppearanceTabContent(
                     section = section,
+                    initialSection = initialSection,
                     scopeKey = scopeKey,
                     currentPage = currentPage,
                     originalPageId = originalPageId,
@@ -383,6 +410,7 @@ fun ThemeAppearanceModal(
 @Composable
 private fun ThemeAppearanceTabContent(
     section: String,
+    initialSection: String,
     scopeKey: String,
     currentPage: PageConfig?,
     originalPageId: String,
@@ -404,6 +432,7 @@ private fun ThemeAppearanceTabContent(
             resolvedPageIndex = resolvedPageIndex,
             theme = theme,
             repository = repository,
+            expandGeometryInitially = shouldExpandThemeGeometryInitially(initialSection),
             onUpdateTheme = onUpdateTheme,
             onRunPageMutation = onRunPageMutation,
             onSliderDragActive = onSliderDragActive,
@@ -455,6 +484,7 @@ private fun ThemePanelLayoutSection(
     resolvedPageIndex: Int,
     theme: ThemeConfig,
     repository: MinusOneRepository,
+    expandGeometryInitially: Boolean = false,
     onUpdateTheme: ((ThemeConfig) -> ThemeConfig) -> Unit,
     onRunPageMutation: (() -> Boolean) -> Unit,
     onSliderDragActive: (Boolean) -> Unit,
@@ -464,7 +494,7 @@ private fun ThemePanelLayoutSection(
 ) {
     val colors = GmoTheme.colors
     val currentLayout = currentPage?.layoutType ?: PageLayoutType.FREE
-    var geometryExpanded by remember { mutableStateOf(false) }
+    var geometryExpanded by remember(expandGeometryInitially) { mutableStateOf(expandGeometryInitially) }
 
     if (currentPage != null && resolvedPageIndex >= 0 && originalPageId.isNotEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -1194,3 +1224,6 @@ internal fun normalizeThemeAppearanceTab(initialSection: String): String = when 
     "转场动画", "动效" -> "动效"
     else -> "面板"
 }
+
+internal fun shouldExpandThemeGeometryInitially(initialSection: String): Boolean =
+    initialSection == "面板尺寸与布局" || initialSection == "位置与大小"

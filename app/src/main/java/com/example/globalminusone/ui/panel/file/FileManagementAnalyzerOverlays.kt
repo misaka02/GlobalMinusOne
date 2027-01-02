@@ -172,13 +172,9 @@ private fun confirmInspectorRename(
         val loc = updated.location
         val canRemapInPlace = FileRenameRemapper.canRemapDirectoryCacheInPlace(activeInspector, loc)
         if (!canRemapInPlace) {
-            // SAF directory rename changes opaque provider documentIds; only drop entries that cannot be remapped
-            // and inform the user explicitly so cached results never silently vanish without explanation.
-            analyzer.statistics.value = null
-            analyzer.duplicateGroups.value = null
-            analyzer.results.value = null
-            analyzer.selected.value = emptySet()
-            analyzer.selecting.value = false
+            // SAF directory rename changes opaque provider documentIds; clear cached scan/duplicate/search state
+            // (including truncation flags) and inform the user explicitly so stale results never linger.
+            analyzer.invalidate()
         } else {
             analyzer.statistics.value = analyzer.statistics.value?.withRenamed(activeInspector, updated)
             analyzer.duplicateGroups.value = analyzer.duplicateGroups.value?.withRenamed(activeInspector, updated)

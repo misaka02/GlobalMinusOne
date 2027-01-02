@@ -145,31 +145,6 @@ internal fun Modifier.overlaySheetMotion(slideDp: Dp = 44.dp, fromTop: Boolean =
 }
 
 @Composable
-internal fun Modifier.overlayAnchoredMenuMotion(
-    anchorFractionX: Float = 0.5f,
-    anchorFractionY: Float = 0.85f,
-    slideDp: Dp = 18.dp
-): Modifier {
-    val provider = LocalOverlayMotionProgress.current
-    val pivotX = anchorFractionX.takeIf { it.isFinite() }?.coerceIn(0.12f, 0.88f) ?: 0.5f
-    val pivotY = anchorFractionY.takeIf { it.isFinite() }?.coerceIn(0.12f, 0.88f) ?: 0.85f
-    return graphicsLayer {
-        val p = provider?.invoke()?.coerceIn(0f, 1f) ?: 1f
-        val scale = 0.90f + 0.10f * p
-        val yDir = when {
-            pivotY < 0.36f -> -1f
-            pivotY >= 0.68f -> 1f
-            else -> 0f
-        }
-        alpha = p
-        translationY = yDir * (1f - p) * slideDp.toPx()
-        scaleX = scale
-        scaleY = scale
-        transformOrigin = TransformOrigin(pivotX, pivotY)
-    }
-}
-
-@Composable
 internal fun Modifier.overlayDialogMotion(minScale: Float = 0.90f): Modifier {
     val provider = LocalOverlayMotionProgress.current
     return graphicsLayer {

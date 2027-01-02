@@ -3,6 +3,8 @@ package com.example.globalminusone.ui.panel.agent
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -13,7 +15,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
@@ -25,7 +26,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -45,9 +45,10 @@ import com.example.globalminusone.system.ai.AiLivePricingStore
 import com.example.globalminusone.system.ai.AiModelPoolStore
 import com.example.globalminusone.system.ai.AiUsageParser
 import com.example.globalminusone.system.ai.AiUsageStatsStore
-import com.example.globalminusone.system.ai.updateAiDailyCostAlerts
+import com.example.globalminusone.system.ai.saveAiDailyCostAlerts
 import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.shared.GmoDestructivePill
+import com.example.globalminusone.ui.shared.GmoTextButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -94,6 +95,7 @@ internal fun AgentUsageOverlayBody(
     val liveStatus by AiLivePricingStore.status.collectAsState()
     val pool by AiModelPoolStore.config.collectAsState()
     var confirmClear by remember { mutableStateOf(false) }
+    var refreshingPricing by remember { mutableStateOf(false) }
 
     LaunchedEffect(context) {
         withContext(Dispatchers.IO) {
@@ -109,7 +111,20 @@ internal fun AgentUsageOverlayBody(
     LazyColumn(modifier = modifier.fillMaxWidth().heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         if (todayOverBudget) item(key = "budget_warn") { BudgetExceededBanner(ledger.today) }
         item(key = "session_card") { SessionTotalsUsageCard(sessionTotals) }
-        item(key = "live_pricing_card") { LivePricingSyncCard(liveStatus) { launchLivePricingRefresh(appCtx, scope) } }
+        item(key = "live_pricing_card") {
+            LivePricingSyncCard(
+                status = liveStatus,
+                refreshing = liveStatus.isRefreshing || refreshingPricing,
+                onRefresh = {
+                    tryLaunchLivePricingRefresh(
+                        appCtx = appCtx,
+                        scope = scope,
+                        isBusy = refreshingPricing || liveStatus.isRefreshing,
+                        setBusy = { refreshingPricing = it }
+                    )
+                }
+            )
+        }
         item(key = "pricing_note") { UsagePricingNoteText(ledger.allTime.cachedTokens) }
         item(key = "global_periods") {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -122,8 +137,12 @@ internal fun AgentUsageOverlayBody(
         item(key = "daily_alert") {
             DailyBudgetAlertCard(pool.dailyCostAlertCny, pool.dailyCostAlertUsd) { cny, usd ->
                 scope.launch {
-                    withContext(Dispatchers.IO) { updateAiDailyCostAlerts(appCtx, cny, usd) }
-                    Toast.makeText(appCtx, "已保存每日费用提醒阈值", Toast.LENGTH_SHORT).show()
+                    val ok = withContext(Dispatchers.IO) { saveAiDailyCostAlerts(appCtx, cny, usd) }
+                    Toast.makeText(
+                        appCtx,
+                        if (ok) "已保存每日费用提醒阈值" else "保存每日费用提醒阈值失败，请重试",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
             }
         }
@@ -143,14 +162,33 @@ internal fun AgentUsageOverlayBody(
     }
 }
 
-private fun launchLivePricingRefresh(appCtx: android.content.Context, scope: kotlinx.coroutines.CoroutineScope) {
+private fun tryLaunchLivePricingRefresh(
+    appCtx: android.content.Context,
+    scope: kotlinx.coroutines.CoroutineScope,
+    isBusy: Boolean,
+    setBusy: (Boolean) -> Unit
+) {
+    if (isBusy) return
+    setBusy(true)
+    launchLivePricingRefresh(appCtx, scope) { setBusy(false) }
+}
+
+private fun launchLivePricingRefresh(
+    appCtx: android.content.Context,
+    scope: kotlinx.coroutines.CoroutineScope,
+    onDone: () -> Unit
+) {
     scope.launch {
-        val res = AiLivePricingStore.refreshNow(appCtx)
-        val msg = res.fold(
-            onSuccess = { "已更新 ${it.modelCount} 个模型最新价（${it.sourceName}）" },
-            onFailure = { it.message ?: "在线价格同步失败" }
-        )
-        Toast.makeText(appCtx, msg, Toast.LENGTH_SHORT).show()
+        try {
+            val res = AiLivePricingStore.refreshNow(appCtx)
+            val msg = res.fold(
+                onSuccess = { "已更新 ${it.modelCount} 个模型最新价（${it.sourceName}）" },
+                onFailure = { it.message ?: "在线价格同步失败" }
+            )
+            Toast.makeText(appCtx, msg, Toast.LENGTH_SHORT).show()
+        } finally {
+            onDone()
+        }
     }
 }
 
@@ -356,6 +394,7 @@ private fun ModelUsageRow(entry: AiModelUsageEntry) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @NonRestartableComposable
 @Composable
 private fun ClearLedgerRow(
@@ -365,10 +404,10 @@ private fun ClearLedgerRow(
     onConfirmClear: () -> Unit
 ) {
     val gmo = GmoTheme.colors
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         if (confirmClear) {
             Surface(
@@ -410,7 +449,11 @@ internal fun MessageUsageMetaRow(msg: AgentChatUiMessage, modifier: Modifier = M
 }
 
 @Composable
-private fun LivePricingSyncCard(status: AiLivePricingStatus, onRefresh: () -> Unit) {
+private fun LivePricingSyncCard(
+    status: AiLivePricingStatus,
+    refreshing: Boolean = status.isRefreshing,
+    onRefresh: () -> Unit
+) {
     val gmo = GmoTheme.colors
     val timeText = remember(status.updatedAtMs) {
         if (status.updatedAtMs > 0L) SimpleDateFormat("MM-dd HH:mm", Locale.ROOT).format(Date(status.updatedAtMs)) else "未同步"
@@ -436,8 +479,8 @@ private fun LivePricingSyncCard(status: AiLivePricingStatus, onRefresh: () -> Un
                     maxLines = 1, overflow = TextOverflow.Ellipsis
                 )
             }
-            TextButton(enabled = !status.isRefreshing, onClick = onRefresh) {
-                Text(if (status.isRefreshing) "同步中…" else "刷新价格", fontSize = 11.sp, color = gmo.accentText)
+            GmoTextButton(enabled = !refreshing, contentColor = gmo.accentText, onClick = onRefresh) {
+                Text(if (refreshing) "同步中…" else "刷新价格", fontSize = 11.sp)
             }
         }
     }
@@ -498,7 +541,6 @@ private fun DailyBudgetAlertCard(
             DailyBudgetFieldsRow(
                 cnyText = cnyText,
                 usdText = usdText,
-                hasValidationError = validationError != null,
                 onCnyChange = { cnyText = it; validationError = null },
                 onUsdChange = { usdText = it; validationError = null }
             )
@@ -518,9 +560,15 @@ private fun DailyBudgetHeaderRow(canSave: Boolean, onSaveClick: () -> Unit) {
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text("每日费用提醒阈值（留空关闭）", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = gmo.textPrimary)
-        TextButton(enabled = canSave, onClick = onSaveClick) {
-            Text("保存", fontSize = 11.sp, color = if (canSave) gmo.accentText else gmo.textMuted)
+        Text(
+            "每日费用提醒阈值（留空关闭）",
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = gmo.textPrimary,
+            modifier = Modifier.weight(1f)
+        )
+        GmoTextButton(enabled = canSave, contentColor = gmo.accentText, onClick = onSaveClick) {
+            Text("保存", fontSize = 11.sp)
         }
     }
 }
@@ -530,7 +578,6 @@ private fun DailyBudgetHeaderRow(canSave: Boolean, onSaveClick: () -> Unit) {
 private fun DailyBudgetFieldsRow(
     cnyText: String,
     usdText: String,
-    hasValidationError: Boolean,
     onCnyChange: (String) -> Unit,
     onUsdChange: (String) -> Unit
 ) {
@@ -538,14 +585,14 @@ private fun DailyBudgetFieldsRow(
         BudgetLimitField(
             value = cnyText,
             label = "每日提醒 (¥)",
-            isError = hasValidationError && parseSingleBudgetField(cnyText, "") == null,
+            isError = parseSingleBudgetField(cnyText, "") == null,
             onValueChange = onCnyChange,
             modifier = Modifier.weight(1f)
         )
         BudgetLimitField(
             value = usdText,
             label = "每日提醒 ($)",
-            isError = hasValidationError && parseSingleBudgetField(usdText, "") == null,
+            isError = parseSingleBudgetField(usdText, "") == null,
             onValueChange = onUsdChange,
             modifier = Modifier.weight(1f)
         )

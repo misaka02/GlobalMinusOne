@@ -1,13 +1,14 @@
 package com.example.globalminusone.ui.panel
 
-import androidx.compose.ui.Alignment
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.unit.IntSize
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.PageLayoutType
-import com.example.globalminusone.data.TriggerSide
+import com.example.globalminusone.ui.panel.cards.ActionSheetPlacementEdge
 import com.example.globalminusone.ui.panel.cards.buildCardOptionsSheetModel
+import com.example.globalminusone.ui.panel.cards.computeActionSheetPlacement
 import com.example.globalminusone.ui.panel.cards.isAppContextMenuCardType
-import com.example.globalminusone.ui.panel.cards.resolveActionSheetAlignment
 import com.example.globalminusone.ui.panel.editor.resolveCardResizeHandleSpec
 import com.example.globalminusone.ui.panel.editor.resolveHoldDriftPx
 import com.example.globalminusone.ui.panel.layout.ResidentLoopPagerState
@@ -72,9 +73,27 @@ class GestureHoldDriftAndCardMenuAlignmentTest {
     }
 
     @Test
-    fun `action sheet alignment hugs active one-handed trigger side`() {
-        assertEquals(Alignment.BottomStart, resolveActionSheetAlignment(TriggerSide.LEFT))
-        assertEquals(Alignment.BottomEnd, resolveActionSheetAlignment(TriggerSide.RIGHT))
+    fun `action sheet placement centers on null anchor and follows valid anchor`() {
+        val fallback = computeActionSheetPlacement(
+            anchorInSafeArea = null,
+            sheetSize = IntSize(260, 320),
+            viewportSize = IntSize(1080, 2200),
+            marginPx = 24,
+            gapPx = 16
+        )
+        assertEquals(ActionSheetPlacementEdge.CENTER_FALLBACK, fallback.edge)
+        assertEquals((1080 - 260) / 2, fallback.offset.x)
+
+        val topRight = computeActionSheetPlacement(
+            anchorInSafeArea = Rect(820f, 120f, 1020f, 260f),
+            sheetSize = IntSize(260, 320),
+            viewportSize = IntSize(1080, 2200),
+            marginPx = 24,
+            gapPx = 16
+        )
+        assertEquals(ActionSheetPlacementEdge.BELOW, topRight.edge)
+        assertTrue(topRight.offset.x > 700)
+        assertEquals(276, topRight.offset.y)
     }
 
     @Test

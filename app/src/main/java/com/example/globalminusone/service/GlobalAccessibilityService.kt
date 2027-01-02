@@ -65,6 +65,8 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
     private val screenshotExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val screenshotRetryCoordinator =
         SilentScreenshotRetryCoordinator(mainHandler::postDelayed, mainHandler::removeCallbacks)
+    private val lastAppScheduler =
+        LastAppDoubleRecentsScheduler(mainHandler::postDelayed, mainHandler::removeCallbacks)
     private var cachedKeyguardManager: android.app.KeyguardManager? = null
     private var cachedPowerManager: android.os.PowerManager? = null
     private var serviceScope: CoroutineScope? = null
@@ -101,20 +103,25 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
 
     override fun activeWindowRoot(): android.view.accessibility.AccessibilityNodeInfo? = rootInActiveWindow
 
+    private fun readActiveRootPackageName(): String? {
+        val root = runCatching { rootInActiveWindow }.getOrNull()
+        return readNodePackageNameAndRecycle(root, Build.VERSION.SDK_INT)
+    }
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         cachedKeyguardManager = getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager
         cachedPowerManager = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
         instance = this
         _connectedState.value = true
-        com.example.globalminusone.system.accessibility.AccessibilityKeepAliveStore.resetPulseFailures(this)
+        com.example.globalminusone.system.accessibility.AccessibilityKeepAliveStore.enqueueResetPulseFailures(this)
         scenarioTracker = ScenarioAdjustmentTracker(SharedPreferencesScenarioRestorePersistence(this))
         pendingStartupScenarioRecovery = scenarioTracker.hasPendingPersistedRestore()
         tryRecoverPendingStartupScenario()
         val repo = MinusOneRepository.getInstance(this)
         applyServiceCapabilities(repo.state.value.advancedConfig, inspectingScreenNow = false)
         lastObservedScenarioModes = repo.state.value.advancedConfig.scenarioModes
-        val initialPkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+        val initialPkg = readActiveRootPackageName()
         if (isTrackableForegroundPackage(packageName, initialPkg) && initialPkg != null) {
             val snap = activeWindowTracker.record(
                 initialPkg, "", isVerifiedActivity = false, System.currentTimeMillis(), trustRootFallback = true
@@ -123,7 +130,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
             _activeWindow.value = snap.current
             _recentActivities.value = snap.history
             repo.updateForegroundPackage(initialPkg)
-            applyScenarioForPackage(initialPkg, repo)
+            applyScenarioForPackageSafely(initialPkg, repo, "onServiceConnected")
         }
         serviceScope?.cancel()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -171,6 +178,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
     }
 
     private fun resetServiceSession() {
+        lastAppScheduler.cancel()
         screenshotRetryCoordinator.cancelAll()
         scenarioConditionMonitor?.destroy(); scenarioConditionMonitor = null
         pendingStartupScenarioRecovery = false
@@ -235,7 +243,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
                         val rawClass = event.className?.toString().orEmpty()
                         val verified = isVerifiedActivityClass(packageManager, pkg, rawClass, activityVerifyCache)
                         val rootFallback = !verified && !isNonActivityWindowClass(rawClass) &&
-                            runCatching { rootInActiveWindow?.packageName?.toString() == pkg }.getOrDefault(false)
+                            readActiveRootPackageName() == pkg
                         val snap = activeWindowTracker.record(
                             pkg, rawClass, verified, System.currentTimeMillis(), trustRootFallback = rootFallback
                         )
@@ -244,7 +252,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
                         if (snap.foregroundAdopted && snap.current.packageName.isNotBlank()) {
                             foregroundGeneration.incrementAndGet()
                             repo.updateForegroundPackage(snap.current.packageName)
-                            applyScenarioForPackage(snap.current.packageName, repo)
+                            applyScenarioForPackageSafely(snap.current.packageName, repo, "onAccessibilityEvent")
                         }
                     }.onFailure { e ->
                         com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.error(
@@ -271,6 +279,10 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
                 }
             }
         }
+    }
+
+    private fun applyScenarioForPackageSafely(pkg: String, repo: MinusOneRepository, source: String) {
+        executeScenarioApplySafely(pkg, source) { applyScenarioForPackage(pkg, repo) }
     }
 
     private fun applyScenarioForPackage(pkg: String, repo: MinusOneRepository) {
@@ -384,7 +396,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
             if (instance !== this || foregroundGeneration.get() != expectedGen) return@post
             val repo = MinusOneRepository.getInstance(this)
             val livePkg = activeWindowTracker.currentTrustedPackage().ifBlank { repo.currentForegroundPackage.value }
-            if (livePkg.isNotBlank()) applyScenarioForPackage(livePkg, repo)
+            if (livePkg.isNotBlank()) applyScenarioForPackageSafely(livePkg, repo, "reevaluateActiveScenario")
         }
     }
 
@@ -436,8 +448,11 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         val dur = durationMs.coerceIn(140L, 650L)
 
         val done = java.util.concurrent.atomic.AtomicBoolean(false)
+        var timeoutRunnable: Runnable? = null
         fun finish(ok: Boolean) {
             if (done.compareAndSet(false, true)) {
+                timeoutRunnable?.let(mainHandler::removeCallbacks)
+                timeoutRunnable = null
                 mainHandler.post { onResult(ok) }
             }
         }
@@ -449,7 +464,7 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
         val gesture = android.accessibilityservice.GestureDescription.Builder()
             .addStroke(android.accessibilityservice.GestureDescription.StrokeDescription(path, 0L, dur))
             .build()
-        mainHandler.postDelayed({ finish(false) }, dur + 900L)
+        timeoutRunnable = Runnable { finish(false) }.also { mainHandler.postDelayed(it, dur + 900L) }
         val accepted = runCatching {
             dispatchGesture(gesture, object : AccessibilityService.GestureResultCallback() {
                 override fun onCompleted(gd: android.accessibilityservice.GestureDescription?) = finish(true)
@@ -492,11 +507,10 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
     fun dismissNotificationShade(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
         performGlobalAction(GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE)
 
-    override fun performLastApp(): Boolean {
-        val success = performRecents()
-        if (success) mainHandler.postDelayed({ performRecents() }, 120L)
-        return success
-    }
+    override fun performLastApp(): Boolean = lastAppScheduler.trigger(
+        isStillActive = { instance === this && _connectedState.value },
+        performRecents = ::performRecents
+    )
 
     /** Captures a sanitized snapshot of visible text, media bounds, and third-party floating overlay obstructions. */
     suspend fun captureAccessibilitySnapshot(
@@ -544,5 +558,71 @@ class GlobalAccessibilityService : AccessibilityService(), SystemAccessibilityAc
                 entry.equals(expectedFull, ignoreCase = true) || entry.equals(expectedShort, ignoreCase = true)
             }
         }.getOrDefault(false)
+    }
+}
+
+internal class LastAppDoubleRecentsScheduler(
+    private val postDelayed: (Runnable, Long) -> Unit,
+    private val removeCallbacks: (Runnable) -> Unit,
+    private val delayMs: Long = 120L
+) {
+    private var pending: Runnable? = null
+
+    fun trigger(isStillActive: () -> Boolean, performRecents: () -> Boolean): Boolean {
+        val success = performRecents()
+        if (success) {
+            cancel()
+            val task = object : Runnable {
+                override fun run() {
+                    if (pending !== this) return
+                    pending = null
+                    if (isStillActive()) performRecents()
+                }
+            }
+            pending = task
+            postDelayed(task, delayMs)
+        }
+        return success
+    }
+
+    fun cancel() {
+        pending?.let(removeCallbacks)
+        pending = null
+    }
+}
+
+internal fun executeScenarioApplySafely(pkg: String, source: String, block: () -> Unit): Boolean =
+    com.example.globalminusone.core.async.runCatchingCancellable(block)
+        .onFailure { e ->
+            com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.error(
+                com.example.globalminusone.data.diagnostics.RuntimeLogCategory.SCENARIO,
+                "A11Y_SCENARIO_APPLY_FAIL",
+                "$source pkg=$pkg ${e.javaClass.simpleName}: ${e.message.orEmpty().take(120)}"
+            )
+        }
+        .isSuccess
+
+@Suppress("DEPRECATION")
+internal fun readNodePackageNameAndRecycle(
+    node: android.view.accessibility.AccessibilityNodeInfo?,
+    sdkInt: Int
+): String? {
+    if (node == null) return null
+    return readNodePackageNameAndRecycle(
+        readPackage = { node.packageName?.toString() },
+        recycle = { runCatching { node.recycle() } },
+        sdkInt = sdkInt
+    )
+}
+
+internal fun readNodePackageNameAndRecycle(
+    readPackage: () -> String?,
+    recycle: () -> Unit,
+    sdkInt: Int
+): String? = try {
+    readPackage()
+} finally {
+    if (sdkInt < Build.VERSION_CODES.TIRAMISU) {
+        recycle()
     }
 }

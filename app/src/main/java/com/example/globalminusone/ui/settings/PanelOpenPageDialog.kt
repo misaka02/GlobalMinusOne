@@ -58,6 +58,7 @@ internal fun PanelOpenPagePreferenceRow(
             lockedOpenPageId = openSlice.lockedOpenPageId
         )
     }
+    val writeFeedback = rememberSettingsWriteFeedback(repository)
     var showDialog by remember { mutableStateOf(false) }
     PreferenceItem(
         title = "唤出时默认页面",
@@ -71,7 +72,9 @@ internal fun PanelOpenPagePreferenceRow(
                 val saved = repository.updateAdvancedConfig {
                     it.copy(panelOpenPageMode = PanelOpenPageMode.LAST_VISITED)
                 }
-                if (saved) showDialog = false
+                if (writeFeedback.reportIfFailed(saved, defaultMessage = "保存默认唤出页面失败，请重试")) {
+                    showDialog = false
+                }
             },
             onSelectLockPage = { pageId ->
                 val saved = repository.updateAdvancedConfig {
@@ -80,7 +83,9 @@ internal fun PanelOpenPagePreferenceRow(
                         lockedOpenPageId = pageId
                     )
                 }
-                if (saved) showDialog = false
+                if (writeFeedback.reportIfFailed(saved, defaultMessage = "保存默认唤出页面失败，请重试")) {
+                    showDialog = false
+                }
             },
             onDismiss = { showDialog = false }
         )

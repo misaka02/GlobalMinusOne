@@ -29,8 +29,15 @@ internal object KeyboardLauncherRecencyStore {
     private val counts = HashMap<String, Int>(MAX_ITEMS + 2)
     private val revision = mutableIntStateOf(0)
 
+    private data class RankedRecencySnapshot(
+        val revision: Int,
+        val rankedPackages: List<String>
+    )
+
     @Volatile
     private var loaded = false
+    @Volatile
+    private var cachedRankedSnapshot: RankedRecencySnapshot? = null
 
     fun ensureLoaded(context: Context) {
         if (loaded) return
@@ -62,30 +69,61 @@ internal object KeyboardLauncherRecencyStore {
         }
     }
 
-    fun snapshot(): Pair<Int, List<String>> = synchronized(lock) {
-        revision.intValue to computeFrecencyRankOrder(counts, recents.toList(), MAX_ITEMS)
+    fun currentRevision(): Int = revision.intValue
+
+    fun snapshot(): Pair<Int, List<String>> {
+        val rev = revision.intValue
+        cachedRankedSnapshot?.takeIf { it.revision == rev }?.let {
+            return it.revision to it.rankedPackages
+        }
+        return synchronized(lock) {
+            val currentRev = revision.intValue
+            val existing = cachedRankedSnapshot
+            val resolved = if (existing != null && existing.revision == currentRev) {
+                existing
+            } else {
+                RankedRecencySnapshot(
+                    revision = currentRev,
+                    rankedPackages = computeFrecencyRankOrder(counts, recents.toList(), MAX_ITEMS)
+                ).also { cachedRankedSnapshot = it }
+            }
+            resolved.revision to resolved.rankedPackages
+        }
     }
 
-    fun recordLaunch(context: Context, packageName: String) {
-        ensureLoaded(context)
+    internal fun recordLaunchInMemory(packageName: String): Pair<String, String>? {
         val pkg = packageName.trim()
-        if (pkg.isEmpty()) return
-        val serializedRecents: String
-        val serializedCounts: String
-        synchronized(lock) {
+        if (pkg.isEmpty()) return null
+        return synchronized(lock) {
             recents.remove(pkg)
             recents.addFirst(pkg)
             while (recents.size > MAX_ITEMS) recents.removeLast()
             counts[pkg] = ((counts[pkg] ?: 0) + 1).coerceAtMost(9999)
             revision.intValue += 1
-            serializedRecents = recents.joinToString("\n")
-            serializedCounts = counts.entries.joinToString("\n") { (k, v) -> "$k=$v" }
+            val serializedRecents = recents.joinToString("\n")
+            val serializedCounts = counts.entries.joinToString("\n") { (k, v) -> "$k=$v" }
+            serializedRecents to serializedCounts
         }
+    }
+
+    fun recordLaunch(context: Context, packageName: String) {
+        ensureLoaded(context)
+        val (serializedRecents, serializedCounts) = recordLaunchInMemory(packageName) ?: return
         AppPrefs.open(context, AppPrefs.KBD_LAUNCHER_RECENCY)
             .edit()
             .putString(KEY_RECENTS, serializedRecents)
             .putString(KEY_COUNTS, serializedCounts)
             .apply()
+    }
+
+    internal fun resetForTests() {
+        synchronized(lock) {
+            recents.clear()
+            counts.clear()
+            loaded = false
+            cachedRankedSnapshot = null
+            revision.intValue = 0
+        }
     }
 }
 
@@ -103,12 +141,33 @@ internal object KeyboardSharedAppIndexCache {
     const val DEFAULT_TOP_K_WINDOW = 48
     const val EXPANDED_TOP_K_WINDOW = 240
 
-    private val buildMutex = Mutex()
-    @Volatile private var cachedKey: Pair<Int, Int>? = null
-    @Volatile private var cachedIndex: List<IndexedSearchApp<KeyboardCandidateEntry>> = emptyList()
+    private data class CachedAppIndexSnapshot(
+        val key: Pair<Int, Int>,
+        val index: List<IndexedSearchApp<KeyboardCandidateEntry>>
+    )
 
-    fun peekCached(listGen: Int, appearancesHash: Int): List<IndexedSearchApp<KeyboardCandidateEntry>>? =
-        cachedIndex.takeIf { cachedKey == (listGen to appearancesHash) && it.isNotEmpty() }
+    private val buildMutex = Mutex()
+    private val cacheWriteLock = Any()
+    private var clearEpoch = 0L
+    @Volatile
+    private var cachedSnapshot: CachedAppIndexSnapshot? = null
+
+    fun peekCached(listGen: Int, appearancesHash: Int): List<IndexedSearchApp<KeyboardCandidateEntry>>? {
+        val snapshot = cachedSnapshot ?: return null
+        return snapshot.index.takeIf { snapshot.key == (listGen to appearancesHash) && it.isNotEmpty() }
+    }
+
+    internal fun currentClearEpoch(): Long = synchronized(cacheWriteLock) { clearEpoch }
+
+    internal fun publishCachedIndex(
+        key: Pair<Int, Int>,
+        index: List<IndexedSearchApp<KeyboardCandidateEntry>>,
+        expectedClearEpoch: Long = currentClearEpoch()
+    ): Boolean = synchronized(cacheWriteLock) {
+        if (clearEpoch != expectedClearEpoch) return false
+        cachedSnapshot = CachedAppIndexSnapshot(key, index)
+        true
+    }
 
     suspend fun getOrBuild(
         context: Context,
@@ -121,6 +180,7 @@ internal object KeyboardSharedAppIndexCache {
         peekCached(listGen, key.second)?.let { return it }
         return buildMutex.withLock {
             peekCached(listGen, key.second)?.let { return@withLock it }
+            val epochAtStart = currentClearEpoch()
             val apps = withContext(ioDispatcher) { AppAndIntentLauncher.getInstalledApps(context) }
             val built = withContext(computeDispatcher) {
                 val entries = apps.map { app ->
@@ -138,8 +198,7 @@ internal object KeyboardSharedAppIndexCache {
                     provider = PlatformPinyinProvider.instance
                 )
             }
-            cachedIndex = built
-            cachedKey = key
+            publishCachedIndex(key, built, expectedClearEpoch = epochAtStart)
             built
         }
     }
@@ -167,8 +226,10 @@ internal object KeyboardSharedAppIndexCache {
     }
 
     fun clear() {
-        cachedKey = null
-        cachedIndex = emptyList()
+        synchronized(cacheWriteLock) {
+            clearEpoch += 1L
+            cachedSnapshot = null
+        }
     }
 
     fun resetForTests() = clear()

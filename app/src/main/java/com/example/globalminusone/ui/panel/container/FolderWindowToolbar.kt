@@ -553,7 +553,7 @@ private fun FolderHeaderMenuSlot(
     onShowHint: (String) -> Unit
 ) {
     var menuAnchorBounds by remember(item.id) { mutableStateOf<Rect?>(null) }
-    Box(Modifier.onGloballyPositioned { menuAnchorBounds = it.boundsInRoot() }) {
+    Box(Modifier.onGloballyPositioned { if (it.isAttached) menuAnchorBounds = it.boundsInRoot() }) {
         FolderCircleIconButton(
             icon = Icons.MoreVert,
             contentDesc = "文件夹菜单",

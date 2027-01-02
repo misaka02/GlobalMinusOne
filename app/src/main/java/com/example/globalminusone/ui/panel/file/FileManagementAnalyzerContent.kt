@@ -54,6 +54,17 @@ internal class FileManagementAnalyzerUiState(
     var trackedRootKey by mutableStateOf(initialRootKey)
 }
 
+internal fun resetAnalyzerStateForRescan(
+    analyzer: FileManagementAnalyzerState,
+    inspector: FileInspectorState
+) {
+    analyzer.selecting.value = false
+    analyzer.selected.value = emptySet()
+    inspector.entry.value = null
+    analyzer.publishDuplicateScan(null)
+    analyzer.results.value = null
+}
+
 private val ANALYZER_CATEGORY_COLORS = mapOf(
     FileCategory.IMAGE to Color(0xFF9B67CA),
     FileCategory.VIDEO to Color(0xFF4C8BF5),
@@ -106,9 +117,10 @@ internal fun ColumnScope.FileManagementAnalyzerPane(
             }
         }
         if (duplicateGroups == null) {
-            duplicateGroups = withContext(Dispatchers.IO) {
-                runCatchingCancellable { manager.cachedDuplicates(current) }.getOrNull()
+            val cachedScan = withContext(Dispatchers.IO) {
+                runCatchingCancellable { manager.cachedDuplicateScan(current) }.getOrNull()
             }
+            if (cachedScan != null) analyzer.publishDuplicateScan(cachedScan)
         }
     }
 
@@ -212,11 +224,7 @@ internal fun ColumnScope.FileManagementAnalyzerPane(
                     categoryColors = ANALYZER_CATEGORY_COLORS,
                     onRescan = {
                         onFinishInput()
-                        analyzerSelecting = false
-                        analyzerSelected = emptySet()
-                        inspector.entry.value = null
-                        duplicateGroups = null
-                        results = null
+                        resetAnalyzerStateForRescan(analyzer, inspector)
                         onRunTask(false) {
                             statistics = currentTaskIO {
                                 manager.scan(current, force = true) {
@@ -252,14 +260,20 @@ internal fun ColumnScope.FileManagementAnalyzerPane(
                         if (id == "duplicates" && duplicateGroups == null && !busy) {
                             onRunTask(false) {
                                 val cachedDups = currentTaskIO {
-                                    runCatchingCancellable { manager.cachedDuplicates(current) }.getOrNull()
+                                    runCatchingCancellable { manager.cachedDuplicateScan(current) }.getOrNull()
                                 }
-                                duplicateGroups = cachedDups ?: currentTaskIO {
-                                    manager.findDuplicateFiles(current, force = false) {
+                                val resolved = cachedDups ?: currentTaskIO {
+                                    manager.findDuplicateFilesDetailed(current, force = false) {
                                         currentTaskProgress("SHA-256 查重 ${it.visited} 项：${it.current}")
                                     }
                                 }
-                                if (duplicateGroups?.isEmpty() == true) onSetNotice("未发现内容完全相同的重复文件")
+                                analyzer.publishDuplicateScan(resolved)
+                                if (resolved.groups.isEmpty()) {
+                                    onSetNotice(
+                                        if (resolved.truncated) "在查重上限范围内未发现完全相同的重复文件"
+                                        else "未发现内容完全相同的重复文件"
+                                    )
+                                }
                             }
                         }
                     }

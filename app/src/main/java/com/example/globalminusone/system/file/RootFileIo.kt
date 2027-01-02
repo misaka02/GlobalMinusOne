@@ -69,6 +69,10 @@ internal object RootFileIo {
         return decodeRootListing(UserRootSession.runFileRequest(RootReadRequest.ListDirectory(path(location))))
     }
     suspend fun read(location: BrowserLocation, maxBytes: Int): ByteArray = UserRootSession.runFileRequest(RootReadRequest.ReadFile(path(location), maxBytes))
+    suspend fun openStream(location: BrowserLocation, maxBytes: Long = 32L * 1024 * 1024): java.io.InputStream {
+        checkSession()
+        return UserRootSession.openStreamingFile(path(location), maxBytes)
+    }
     suspend fun inspectForEditing(location: BrowserLocation): RootFileSnapshot {
         val target = RootWritePolicy.requireFile(path(location)); val epoch = UserRootSession.authorizedEpoch() ?: error("请先授权Root")
         val data = UserRootSession.runMutationRequest(RootMutationRequest.InspectFile(target)).toString(Charsets.UTF_8).split('\u0000')
@@ -144,30 +148,34 @@ internal object RootFileIo {
         UserRootSession.runMutationRequest(RootMutationRequest.Copy(path(entry.location), target, move))
     }
 }
+private val BATCH_HEADER_BYTES = "GMO_BATCH_V1\u0000".toByteArray(Charsets.US_ASCII)
+private val BATCH_FOOTER_BYTES = "\u001eGMO_BATCH_END\u0000".toByteArray(Charsets.US_ASCII)
+
 internal fun decodeRootListing(bytes: ByteArray, mimeForName: (String) -> String = {
     MimeTypeMap.getSingleton().getMimeTypeFromExtension(it.substringAfterLast('.', "").lowercase()) ?: "application/octet-stream"
 }): List<BrowserEntry> {
-    val decoder = Charsets.UTF_8.newDecoder().onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
-    val text = decoder.decode(java.nio.ByteBuffer.wrap(bytes)).toString()
-    if (text.isEmpty()) return emptyList()
-    if (text.startsWith("GMO_BATCH_V1\u0000")) return decodeBatchedRootListing(text, mimeForName)
-    val fields = text.split('\u0000')
+    if (bytes.isEmpty()) return emptyList()
+    if (bytesStartsWith(bytes, BATCH_HEADER_BYTES)) return decodeBatchedRootListing(bytes, mimeForName)
+    val fields = splitRawBytes(bytes, 0.toByte(), 0, bytes.size)
     check(fields.last().isEmpty() && (fields.size - 1) % 3 == 0) { "root目录返回格式不完整，未显示部分结果" }
     return (0 until fields.lastIndex step 3).map { i ->
-        val metadata = fields[i + 1].split(' ')
+        val kind = decodeStrictUtf8(fields[i])
+        val metadata = decodeStrictUtf8(fields[i + 1]).split(' ')
         check(metadata.size == 2) { "root元数据无效" }
-        buildRootBrowserEntry(fields[i], fields[i + 2], metadata[0], metadata[1], mimeForName)
+        val (path, invalidUtf8) = decodeLenientUtf8Path(fields[i + 2])
+        buildRootBrowserEntry(kind, path, metadata[0], metadata[1], mimeForName, invalidUtf8)
     }
 }
 
-private fun decodeBatchedRootListing(text: String, mimeForName: (String) -> String): List<BrowserEntry> {
-    val body = text.removePrefix("GMO_BATCH_V1\u0000")
-    check(body.endsWith("\u001eGMO_BATCH_END\u0000")) { "root目录返回格式不完整，未显示部分结果" }
-    val records = body.removeSuffix("\u001eGMO_BATCH_END\u0000").split('\u001e')
+private fun decodeBatchedRootListing(bytes: ByteArray, mimeForName: (String) -> String): List<BrowserEntry> {
+    check(bytes.size >= BATCH_HEADER_BYTES.size + BATCH_FOOTER_BYTES.size && bytesEndsWith(bytes, BATCH_FOOTER_BYTES)) {
+        "root目录返回格式不完整，未显示部分结果"
+    }
+    val records = splitRawBytes(bytes, 0x1E.toByte(), BATCH_HEADER_BYTES.size, bytes.size - BATCH_FOOTER_BYTES.size)
     return records.filter { it.isNotEmpty() }.map { rec ->
-        val sep = rec.indexOf('\u001f')
+        val sep = rec.indexOf(0x1F.toByte())
         check(sep > 0) { "root批量元数据格式无效" }
-        val tokens = rec.substring(0, sep).trim().split(' ')
+        val tokens = decodeStrictUtf8(rec.copyOfRange(0, sep)).trim().split(' ')
         check(tokens.size == 3) { "root元数据无效" }
         val mode = tokens[0].toLongOrNull(16) ?: error("root模式位无效")
         val kind = when (mode and 0xF000L) {
@@ -176,9 +184,53 @@ private fun decodeBatchedRootListing(text: String, mimeForName: (String) -> Stri
             0x8000L -> "f"
             else -> "o"
         }
-        val rawPath = rec.substring(sep + 1).removeSuffix("\n")
-        buildRootBrowserEntry(kind, rawPath, tokens[1], tokens[2], mimeForName)
+        val pathEnd = if (rec.size > sep + 1 && rec[rec.size - 1] == '\n'.code.toByte()) rec.size - 1 else rec.size
+        val (rawPath, invalidUtf8) = decodeLenientUtf8Path(rec.copyOfRange(sep + 1, pathEnd))
+        buildRootBrowserEntry(kind, rawPath, tokens[1], tokens[2], mimeForName, invalidUtf8)
     }
+}
+
+private fun bytesStartsWith(bytes: ByteArray, prefix: ByteArray): Boolean {
+    if (bytes.size < prefix.size) return false
+    for (i in prefix.indices) if (bytes[i] != prefix[i]) return false
+    return true
+}
+
+private fun bytesEndsWith(bytes: ByteArray, suffix: ByteArray): Boolean {
+    if (bytes.size < suffix.size) return false
+    val offset = bytes.size - suffix.size
+    for (i in suffix.indices) if (bytes[offset + i] != suffix[i]) return false
+    return true
+}
+
+private fun splitRawBytes(bytes: ByteArray, delimiter: Byte, start: Int, end: Int): List<ByteArray> {
+    val parts = ArrayList<ByteArray>()
+    var segStart = start
+    for (i in start until end) {
+        if (bytes[i] == delimiter) {
+            parts.add(bytes.copyOfRange(segStart, i))
+            segStart = i + 1
+        }
+    }
+    parts.add(bytes.copyOfRange(segStart, end))
+    return parts
+}
+
+private fun decodeStrictUtf8(bytes: ByteArray): String =
+    Charsets.UTF_8.newDecoder()
+        .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        .decode(java.nio.ByteBuffer.wrap(bytes))
+        .toString()
+
+private fun decodeLenientUtf8Path(bytes: ByteArray): Pair<String, Boolean> = try {
+    decodeStrictUtf8(bytes) to false
+} catch (_: java.nio.charset.CharacterCodingException) {
+    Charsets.UTF_8.newDecoder()
+        .onMalformedInput(java.nio.charset.CodingErrorAction.REPLACE)
+        .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPLACE)
+        .decode(java.nio.ByteBuffer.wrap(bytes))
+        .toString() to true
 }
 
 private fun buildRootBrowserEntry(
@@ -186,10 +238,12 @@ private fun buildRootBrowserEntry(
     path: String,
     sizeStr: String,
     mtimeStr: String,
-    mimeForName: (String) -> String
+    mimeForName: (String) -> String,
+    invalidUtf8: Boolean = false
 ): BrowserEntry {
     val name = File(path).name
     val blocked = when {
+        invalidUtf8 -> "名称含非 UTF-8 字节，当前root操作不支持"
         path.any { it.code < 32 || it.code == 127 } -> "名称含控制字节，当前root操作不支持"
         kind == "l" -> "符号链接：为避免跟随到意外目标，暂不直接操作"
         kind !in setOf("d", "f") -> "设备/套接字等特殊节点不支持预览或写入"

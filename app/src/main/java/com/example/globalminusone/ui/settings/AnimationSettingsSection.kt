@@ -49,16 +49,36 @@ private val GLOBAL_DURATION_PRESETS = listOf(
     GmoSegmentOption(400, "400ms")
 )
 
+private fun subPanelTransitionHint(style: SubPanelTransitionStyle): String = when (style) {
+    SubPanelTransitionStyle.PORTAL_EXPAND -> "卡片展开：从被点击的子面板入口卡片位置原地放大展开"
+    SubPanelTransitionStyle.FADE_SCALE -> "轻柔缩放：居中轻微缩放并淡入淡出，动感克制"
+    SubPanelTransitionStyle.SLIDE -> "侧向滑动：像页面层级一样横向平移切入与返回"
+    SubPanelTransitionStyle.NONE -> "无转场：零等待瞬间切入子面板"
+}
+
+private fun cardReorderMotionHint(style: CardReorderMotionStyle): String = when (style) {
+    CardReorderMotionStyle.SMOOTH -> "顺滑：无回弹阻尼弹簧，排布平稳顺眼"
+    CardReorderMotionStyle.SNAPPY -> "利落：更高刚度快速落位，适合高频整理卡片"
+    CardReorderMotionStyle.BOUNCY -> "轻弹：落位时带轻微物理弹性反馈"
+    CardReorderMotionStyle.NONE -> "关闭：卡片瞬间换位，零动画延迟"
+}
+
+private fun formatDurationLabel(ms: Int): String = if (ms <= 0) "关闭" else "${ms}ms"
+
 @Composable
 internal fun AnimationSettingsSection(
     themeConfig: ThemeConfig,
-    repository: MinusOneRepository
+    repository: MinusOneRepository,
+    writeFeedback: SettingsWriteFeedback = rememberSettingsWriteFeedback(repository)
 ) {
     val colors = GmoTheme.colors
     var showPageTransitionDialog by remember { mutableStateOf(false) }
     val modules = themeConfig.moduleAnimations
-    val updateModules: ((ModuleAnimationConfig) -> ModuleAnimationConfig) -> Unit = { transform ->
-        repository.updateThemeConfig { cfg -> cfg.copy(moduleAnimations = transform(cfg.moduleAnimations)) }
+    val updateModules: (Boolean, (ModuleAnimationConfig) -> ModuleAnimationConfig) -> Unit = { throttled, transform ->
+        writeFeedback.reportIfFailed(
+            repository.updateThemeConfig { cfg -> cfg.copy(moduleAnimations = transform(cfg.moduleAnimations)) },
+            throttled = throttled
+        )
     }
 
     Column(
@@ -66,28 +86,35 @@ internal fun AnimationSettingsSection(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
-            text = "未单独设定的模块默认跟随全局时长（${if (themeConfig.animationDurationMs <= 0) "关闭" else "${themeConfig.animationDurationMs}ms"}）",
+            text = "未单独设定的模块默认跟随全局时长（${formatDurationLabel(themeConfig.animationDurationMs)}）",
             fontSize = 11.5.sp,
             color = colors.textSecondary
         )
         GmoSegmentedControl(
             options = GLOBAL_DURATION_PRESETS,
             selected = themeConfig.animationDurationMs,
-            onSelect = { ms -> repository.updateThemeConfig { it.copy(animationDurationMs = ms) } },
+            onSelect = { ms ->
+                writeFeedback.reportIfFailed(repository.updateThemeConfig { it.copy(animationDurationMs = ms) })
+            },
             colors = colors
         )
         WorkspaceSliderRow(
             title = "全局默认动画时长",
             value = themeConfig.animationDurationMs.coerceIn(0, 800).toFloat(),
             range = 0f..800f,
-            valueText = if (themeConfig.animationDurationMs <= 0) "关闭" else "${themeConfig.animationDurationMs}ms",
-            onValueChange = { v -> repository.updateThemeConfig { it.copy(animationDurationMs = v.roundToInt()) } }
+            valueText = formatDurationLabel(themeConfig.animationDurationMs),
+            onValueChange = { v ->
+                writeFeedback.reportIfFailed(
+                    repository.updateThemeConfig { it.copy(animationDurationMs = v.roundToInt()) },
+                    throttled = true
+                )
+            }
         )
 
         if (modules.hasCustomOverrides()) {
             ResetAllModuleAnimationsControl(
                 colors = colors,
-                onResetAll = { updateModules { ModuleAnimationConfig() } }
+                onResetAll = { updateModules(false) { ModuleAnimationConfig() } }
             )
         }
 
@@ -98,7 +125,7 @@ internal fun AnimationSettingsSection(
             subtitle = "边缘滑动与悬浮球拉出/收起速度",
             overrideMs = modules.panelOpenCloseDurationMs,
             globalMs = themeConfig.animationDurationMs,
-            onChange = { ms -> updateModules { it.copy(panelOpenCloseDurationMs = ms) } }
+            onChange = { ms, throttled -> updateModules(throttled) { it.copy(panelOpenCloseDurationMs = ms) } }
         )
 
         SettingsModuleDurationBlock(
@@ -106,7 +133,7 @@ internal fun AnimationSettingsSection(
             subtitle = "转场效果：${themeConfig.pageTransition.label}",
             overrideMs = modules.pageSwitchDurationMs,
             globalMs = themeConfig.animationDurationMs,
-            onChange = { ms -> updateModules { it.copy(pageSwitchDurationMs = ms) } },
+            onChange = { ms, throttled -> updateModules(throttled) { it.copy(pageSwitchDurationMs = ms) } },
             extraHeaderAction = {
                 TextButton(onClick = { showPageTransitionDialog = true }) {
                     Text("选择转场", color = colors.accentText)
@@ -119,22 +146,15 @@ internal fun AnimationSettingsSection(
             subtitle = "进入与退出子面板的动画风格",
             overrideMs = modules.subPanelDurationMs,
             globalMs = themeConfig.animationDurationMs,
-            onChange = { ms -> updateModules { it.copy(subPanelDurationMs = ms) } }
+            onChange = { ms, throttled -> updateModules(throttled) { it.copy(subPanelDurationMs = ms) } }
         ) {
             val subStyles = SubPanelTransitionStyle.entries
             WorkspaceOptionStrip(
                 title = "",
                 options = subStyles.map { it.label },
                 selectedIndex = subStyles.indexOf(modules.subPanelTransitionStyle).coerceAtLeast(0),
-                onSelect = { idx -> updateModules { it.copy(subPanelTransitionStyle = subStyles[idx]) } },
-                optionHints = subStyles.map { style ->
-                    when (style) {
-                        SubPanelTransitionStyle.PORTAL_EXPAND -> "卡片展开：从被点击的子面板入口卡片位置原地放大展开"
-                        SubPanelTransitionStyle.FADE_SCALE -> "轻柔缩放：居中轻微缩放并淡入淡出，动感克制"
-                        SubPanelTransitionStyle.SLIDE -> "侧向滑动：像页面层级一样横向平移切入与返回"
-                        SubPanelTransitionStyle.NONE -> "无转场：零等待瞬间切入子面板"
-                    }
-                }
+                onSelect = { idx -> updateModules(false) { it.copy(subPanelTransitionStyle = subStyles[idx]) } },
+                optionHints = subStyles.map(::subPanelTransitionHint)
             )
         }
 
@@ -143,22 +163,15 @@ internal fun AnimationSettingsSection(
             subtitle = "拖拽拾起、让位与归位手感",
             overrideMs = modules.cardReorderDurationMs,
             globalMs = themeConfig.animationDurationMs,
-            onChange = { ms -> updateModules { it.copy(cardReorderDurationMs = ms) } }
+            onChange = { ms, throttled -> updateModules(throttled) { it.copy(cardReorderDurationMs = ms) } }
         ) {
             val reorderStyles = CardReorderMotionStyle.entries
             WorkspaceOptionStrip(
                 title = "",
                 options = reorderStyles.map { it.label },
                 selectedIndex = reorderStyles.indexOf(modules.cardReorderStyle).coerceAtLeast(0),
-                onSelect = { idx -> updateModules { it.copy(cardReorderStyle = reorderStyles[idx]) } },
-                optionHints = reorderStyles.map { style ->
-                    when (style) {
-                        CardReorderMotionStyle.SMOOTH -> "顺滑：无回弹阻尼弹簧，排布平稳顺眼"
-                        CardReorderMotionStyle.SNAPPY -> "利落：更高刚度快速落位，适合高频整理卡片"
-                        CardReorderMotionStyle.BOUNCY -> "轻弹：落位时带轻微物理弹性反馈"
-                        CardReorderMotionStyle.NONE -> "关闭：卡片瞬间换位，零动画延迟"
-                    }
-                }
+                onSelect = { idx -> updateModules(false) { it.copy(cardReorderStyle = reorderStyles[idx]) } },
+                optionHints = reorderStyles.map(::cardReorderMotionHint)
             )
         }
 
@@ -167,7 +180,7 @@ internal fun AnimationSettingsSection(
             subtitle = "文件夹展开、气泡弹窗与内置浮窗",
             overrideMs = modules.containerPopupDurationMs,
             globalMs = themeConfig.animationDurationMs,
-            onChange = { ms -> updateModules { it.copy(containerPopupDurationMs = ms) } }
+            onChange = { ms, throttled -> updateModules(throttled) { it.copy(containerPopupDurationMs = ms) } }
         )
 
         SettingsModuleDurationBlock(
@@ -175,7 +188,7 @@ internal fun AnimationSettingsSection(
             subtitle = "菜单、属性弹窗与设置页转场",
             overrideMs = modules.modalMenuDurationMs,
             globalMs = themeConfig.animationDurationMs,
-            onChange = { ms -> updateModules { it.copy(modalMenuDurationMs = ms) } }
+            onChange = { ms, throttled -> updateModules(throttled) { it.copy(modalMenuDurationMs = ms) } }
         )
     }
 
@@ -186,8 +199,10 @@ internal fun AnimationSettingsSection(
             options = transitions.map { it.label },
             selectedIndex = transitions.indexOf(themeConfig.pageTransition),
             onSelect = { idx ->
-                repository.updateThemeConfig { it.copy(pageTransition = transitions[idx]) }
-                showPageTransitionDialog = false
+                val saved = repository.updateThemeConfig { it.copy(pageTransition = transitions[idx]) }
+                if (writeFeedback.reportIfFailed(saved)) {
+                    showPageTransitionDialog = false
+                }
             },
             onDismiss = { showPageTransitionDialog = false }
         )
@@ -200,7 +215,7 @@ private fun SettingsModuleDurationBlock(
     subtitle: String,
     overrideMs: Int,
     globalMs: Int,
-    onChange: (Int) -> Unit,
+    onChange: (Int, Boolean) -> Unit,
     extraHeaderAction: (@Composable () -> Unit)? = null,
     extraContent: (@Composable () -> Unit)? = null
 ) {
@@ -223,7 +238,7 @@ private fun SettingsModuleDurationBlock(
                 followGlobal = followGlobal,
                 extraHeaderAction = extraHeaderAction,
                 onToggleFollow = { follow ->
-                    onChange(if (follow) FOLLOW_GLOBAL_ANIMATION_MS else globalMs.coerceIn(0, 800))
+                    onChange(if (follow) FOLLOW_GLOBAL_ANIMATION_MS else globalMs.coerceIn(0, 800), false)
                 }
             )
             extraContent?.invoke()
@@ -233,7 +248,7 @@ private fun SettingsModuleDurationBlock(
                     value = effectiveMs.toFloat(),
                     range = 0f..800f,
                     valueText = if (effectiveMs <= 0) "关闭" else "${effectiveMs}ms",
-                    onValueChange = { onChange(it.roundToInt().coerceIn(0, 800)) }
+                    onValueChange = { onChange(it.roundToInt().coerceIn(0, 800), true) }
                 )
             }
         }

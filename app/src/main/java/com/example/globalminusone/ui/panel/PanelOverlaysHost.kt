@@ -33,6 +33,7 @@ import com.example.globalminusone.data.state.toPanelCommandSheetSlice
 import com.example.globalminusone.data.state.toPanelThemeModalSlice
 import com.example.globalminusone.data.state.toPanelTriggerZoneSlice
 import com.example.globalminusone.data.updateTriggerSpot
+import com.example.globalminusone.data.updateTriggerSpotsBatch
 import com.example.globalminusone.system.SystemController
 import com.example.globalminusone.system.ai.ScreenCaptureAiBridge
 import com.example.globalminusone.system.customcard.CustomCardHostDataProviders
@@ -91,69 +92,136 @@ internal fun PanelEditOverlaysHost(
     isLargeScreen: Boolean,
     layoutLocked: Boolean,
     allowLayoutEdit: () -> Boolean,
-    onCommitPanelGeometry: (ThemeConfig, Boolean) -> Unit,
+    onCommitPanelGeometry: (ThemeConfig, Boolean) -> Boolean,
     onNavigatePage: (Int, Int) -> Unit,
-    onOpenAddComponent: () -> Unit
+    onOpenAddComponent: () -> Unit,
+    onRequestExitSubPanel: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val panelDensity = LocalDensity.current
-    if (session.panelGeometryExpanded && !layoutLocked) {
-        PanelGeometryOverlay(
-            geometryTheme, geometry, screenWidthPx, screenHeightPx, isRightSide,
-            onPreview = { edited ->
-                val latest = repository.state.value
-                if (latest.editMode && !latest.advancedConfig.layoutLocked) session.previewPanelTheme = edited
-            },
-            onCommit = {
-                if (allowLayoutEdit()) onCommitPanelGeometry(it, isLandscape)
-                else session.previewPanelTheme = null
-            },
-            onCancel = { session.previewPanelTheme = null },
-            onDragActiveChange = { session.isDraggingPanelGeometry = it },
-            anchor = activeAnchor, isLandscape = isLandscape, isLargeScreen = isLargeScreen
+    val triggerZoneVisible = session.triggerZoneExpanded && !layoutLocked
+    if (!triggerZoneVisible) {
+        PanelEditStudioDockHost(
+            context = context,
+            panelDensity = panelDensity,
+            repository = repository,
+            session = session,
+            subPanelNav = subPanelNav,
+            pagerState = pagerState,
+            pages = pages,
+            visiblePages = visiblePages,
+            visibleTrueIndices = visibleTrueIndices,
+            gridColumns = gridColumns,
+            heightUnitDp = heightUnitDp,
+            activeScopeId = activeScopeId,
+            activeSubPanel = activeSubPanel,
+            activeSession = activeSession,
+            geometryWidthPx = geometry.width,
+            isLandscape = isLandscape,
+            hiddenForCardDrag = session.cardDragTrashState.isDragging,
+            allowLayoutEdit = allowLayoutEdit,
+            onCommitPanelGeometry = onCommitPanelGeometry,
+            onNavigatePage = onNavigatePage,
+            onOpenAddComponent = onOpenAddComponent,
+            onRequestExitSubPanel = onRequestExitSubPanel
         )
     }
-    if (session.triggerZoneExpanded && !layoutLocked) {
-        TriggerZoneDragOverlayHost(
+    if (session.panelGeometryExpanded && !layoutLocked && !triggerZoneVisible) {
+        PanelGeometryEditHost(
             repository = repository,
+            session = session,
+            geometryTheme = geometryTheme,
+            geometry = geometry,
             screenWidthPx = screenWidthPx,
             screenHeightPx = screenHeightPx,
-            activeRightSide = isRightSide,
+            isRightSide = isRightSide,
+            activeAnchor = activeAnchor,
+            isLandscape = isLandscape,
+            isLargeScreen = isLargeScreen,
             allowLayoutEdit = allowLayoutEdit,
-            onDone = { session.triggerZoneExpanded = false }
+            onCommitPanelGeometry = onCommitPanelGeometry
         )
     }
-    PanelEditStudioDockHost(
-        context = context,
-        panelDensity = panelDensity,
-        repository = repository,
-        session = session,
-        subPanelNav = subPanelNav,
-        pagerState = pagerState,
-        pages = pages,
-        visiblePages = visiblePages,
-        visibleTrueIndices = visibleTrueIndices,
-        gridColumns = gridColumns,
-        heightUnitDp = heightUnitDp,
-        activeScopeId = activeScopeId,
-        activeSubPanel = activeSubPanel,
-        activeSession = activeSession,
-        geometryWidthPx = geometry.width,
-        isLandscape = isLandscape,
-        hiddenForCardDrag = session.cardDragTrashState.isDragging,
-        allowLayoutEdit = allowLayoutEdit,
-        onCommitPanelGeometry = onCommitPanelGeometry,
-        onNavigatePage = onNavigatePage,
-        onOpenAddComponent = onOpenAddComponent
-    )
-    if (session.panelNumbersOpen && !layoutLocked) {
+    if (triggerZoneVisible) {
+        androidx.compose.foundation.layout.Box(Modifier.zIndex(10f)) {
+            TriggerZoneDragOverlayHost(
+                repository = repository,
+                screenWidthPx = screenWidthPx,
+                screenHeightPx = screenHeightPx,
+                activeRightSide = isRightSide,
+                initialSelectedSpotId = session.triggerZoneInitialSpotId,
+                selectionRequestToken = session.triggerZoneSelectionToken,
+                allowLayoutEdit = allowLayoutEdit,
+                onRegisterCancelRequest = { session.activeTriggerZoneCancelHandler = it },
+                onDone = {
+                    session.triggerZoneExpanded = false
+                    session.triggerZoneInitialSpotId = null
+                }
+            )
+        }
+    }
+    if (session.panelNumbersOpen && !layoutLocked && !triggerZoneVisible) {
         PanelGeometryControls(
             geometryTheme,
-            { if (allowLayoutEdit()) onCommitPanelGeometry(it, isLandscape) }
+            { if (allowLayoutEdit()) onCommitPanelGeometry(it, isLandscape) else false }
         ) {
             session.panelNumbersOpen = false
         }
     }
+}
+
+@Composable
+private fun PanelGeometryEditHost(
+    repository: MinusOneRepository,
+    session: PanelSessionUiState,
+    geometryTheme: ThemeConfig,
+    geometry: PanelBounds,
+    screenWidthPx: Float,
+    screenHeightPx: Float,
+    isRightSide: Boolean,
+    activeAnchor: PanelAnchor,
+    isLandscape: Boolean,
+    isLargeScreen: Boolean,
+    allowLayoutEdit: () -> Boolean,
+    onCommitPanelGeometry: (ThemeConfig, Boolean) -> Boolean
+) {
+    PanelGeometryOverlay(
+        geometryTheme, geometry, screenWidthPx, screenHeightPx, isRightSide,
+        onPreview = { edited ->
+            val latest = repository.state.value
+            if (latest.editMode && !latest.advancedConfig.layoutLocked) session.previewPanelTheme = edited
+        },
+        onCommit = { edited ->
+            commitDraggedPanelGeometry(
+                session = session,
+                edited = edited,
+                isLandscape = isLandscape,
+                allowLayoutEdit = allowLayoutEdit,
+                onCommitPanelGeometry = onCommitPanelGeometry
+            )
+        },
+        onCancel = { session.previewPanelTheme = null },
+        onDragActiveChange = { session.isDraggingPanelGeometry = it },
+        anchor = activeAnchor, isLandscape = isLandscape, isLargeScreen = isLargeScreen
+    )
+}
+
+internal fun commitDraggedPanelGeometry(
+    session: PanelSessionUiState,
+    edited: ThemeConfig,
+    isLandscape: Boolean,
+    allowLayoutEdit: () -> Boolean,
+    onCommitPanelGeometry: (ThemeConfig, Boolean) -> Boolean
+): Boolean {
+    if (!allowLayoutEdit()) {
+        session.previewPanelTheme = null
+        return false
+    }
+    val committed = onCommitPanelGeometry(edited, isLandscape)
+    if (!committed) {
+        session.previewPanelTheme = null
+    }
+    return committed
 }
 
 @Composable
@@ -176,9 +244,10 @@ private fun PanelEditStudioDockHost(
     isLandscape: Boolean,
     hiddenForCardDrag: Boolean,
     allowLayoutEdit: () -> Boolean,
-    onCommitPanelGeometry: (ThemeConfig, Boolean) -> Unit,
+    onCommitPanelGeometry: (ThemeConfig, Boolean) -> Boolean,
     onNavigatePage: (Int, Int) -> Unit,
-    onOpenAddComponent: () -> Unit
+    onOpenAddComponent: () -> Unit,
+    onRequestExitSubPanel: (() -> Unit)? = null
 ) {
     val editSlice by repository.editSession.editSlice.collectAsState()
     val selectedComponentId = editSlice.selectedComponentId
@@ -215,7 +284,8 @@ private fun PanelEditStudioDockHost(
         allowLayoutEdit = allowLayoutEdit,
         onCommitPanelGeometry = onCommitPanelGeometry,
         onNavigatePage = onNavigatePage,
-        onOpenAddComponent = onOpenAddComponent
+        onOpenAddComponent = onOpenAddComponent,
+        onRequestExitSubPanel = onRequestExitSubPanel
     )
     PanelEditStudioDock(
         studioState = studioState,
@@ -242,11 +312,12 @@ private fun buildEditStudioActions(
     pageCount: Int,
     isLandscape: Boolean,
     allowLayoutEdit: () -> Boolean,
-    onCommitPanelGeometry: (ThemeConfig, Boolean) -> Unit,
+    onCommitPanelGeometry: (ThemeConfig, Boolean) -> Boolean,
     onNavigatePage: (Int, Int) -> Unit,
-    onOpenAddComponent: () -> Unit
+    onOpenAddComponent: () -> Unit,
+    onRequestExitSubPanel: (() -> Unit)? = null
 ): EditStudioActions {
-    val commitPreview: (ThemeConfig) -> Unit = { preview -> onCommitPanelGeometry(preview, isLandscape) }
+    val commitPreview: (ThemeConfig) -> Boolean = { preview -> onCommitPanelGeometry(preview, isLandscape) }
     return EditStudioActions(
         onPrevPage = { if (pageCount > 1) onNavigatePage(Math.floorMod(editLocalPage - 1, pageCount), -1) },
         onNextPage = { if (pageCount > 1) onNavigatePage((editLocalPage + 1) % pageCount, 1) },
@@ -261,11 +332,11 @@ private fun buildEditStudioActions(
         onNewPage = { session.openNewPageDialog(allowLayoutEdit) },
         onPanelGeometry = { session.togglePanelGeometryOverlayWithCommit(allowLayoutEdit, commitPreview) },
         onPanelNumbers = { session.openPanelNumbers(allowLayoutEdit) },
-        onTriggerZone = { session.toggleTriggerZoneOverlay(allowLayoutEdit) },
+        onTriggerZone = { session.toggleTriggerZoneOverlayWithCommit(allowLayoutEdit, commitPreview) },
         onGlobalProperties = { session.openGlobalAppearanceModal(curPage?.id) },
         onCardProperties = selectedCard?.let { sel -> ({ session.openComponentEditor(sel, curPage?.id, allowLayoutEdit) }) },
         onClearSelection = { repository.selectComponent(null) },
-        onExitSubPanel = if (subPanelNav.canPop()) ({ subPanelNav.pop(activeScopeId) }) else null,
+        onExitSubPanel = if (subPanelNav.canPop()) (onRequestExitSubPanel ?: { subPanelNav.pop(activeScopeId); Unit }) else null,
         onSubPanelSettings = activeSubPanel?.let { sp -> ({ if (allowLayoutEdit()) subPanelNav.openSubPanelEditor(sp.id) }) },
         onOpenPageMenu = { session.showNineKeyMenu = true },
         onOpenSelectedFolder = selectedCard?.takeIf { it.type == com.example.globalminusone.data.ComponentType.FOLDER }
@@ -305,10 +376,12 @@ private fun TriggerZoneDragOverlayHost(
     screenWidthPx: Float,
     screenHeightPx: Float,
     activeRightSide: Boolean,
+    initialSelectedSpotId: String?,
+    selectionRequestToken: Int,
     allowLayoutEdit: () -> Boolean,
+    onRegisterCancelRequest: (((() -> Unit)?) -> Unit)? = null,
     onDone: () -> Unit
 ) {
-    val context = LocalContext.current
     val triggerSlice by repository.collectStateSlice("panel_trigger_zone") { it.toPanelTriggerZoneSlice() }
     TriggerZoneDragOverlay(
         triggerConfig = triggerSlice.triggerConfig,
@@ -316,34 +389,22 @@ private fun TriggerZoneDragOverlayHost(
         screenWidthPx = screenWidthPx,
         screenHeightPx = screenHeightPx,
         activeRightSide = activeRightSide,
+        initialSelectedSpotId = initialSelectedSpotId,
+        selectionRequestToken = selectionRequestToken,
         onUpdateTrigger = { transform ->
-            if (!allowLayoutEdit()) {
-                false
-            } else {
-                val ok = repository.updateTriggerConfig(transform)
-                if (!ok) Toast.makeText(context, "保存触发区域设置失败，请重试", Toast.LENGTH_SHORT).show()
-                ok
-            }
+            allowLayoutEdit() && repository.updateTriggerConfig(transform)
         },
         onUpdateSuspensionBall = { transform ->
-            if (!allowLayoutEdit()) {
-                false
-            } else {
-                val ok = repository.updateSuspensionBallConfig(transform)
-                if (!ok) Toast.makeText(context, "保存悬浮球设置失败，请重试", Toast.LENGTH_SHORT).show()
-                ok
-            }
+            allowLayoutEdit() && repository.updateSuspensionBallConfig(transform)
         },
         triggerSpots = triggerSlice.triggerSpots,
         onUpdateTriggerSpot = { id, fn ->
-            if (!allowLayoutEdit()) {
-                false
-            } else {
-                val ok = repository.updateTriggerSpot(id) { fn(it) }
-                if (!ok) Toast.makeText(context, "保存呼出口设置失败，请重试", Toast.LENGTH_SHORT).show()
-                ok
-            }
+            allowLayoutEdit() && repository.updateTriggerSpot(id) { fn(it) }
         },
+        onUpdateTriggerSpotsBatch = { updates ->
+            allowLayoutEdit() && repository.updateTriggerSpotsBatch(updates)
+        },
+        onRegisterCancelRequest = onRegisterCancelRequest,
         onDone = onDone
     )
 }
@@ -379,7 +440,7 @@ internal fun PanelModalsHost(
     onRequestClose: () -> Unit,
     onOpenMainApp: () -> Unit
 ) {
-    PanelOverlayPortalHost(session.overlayPortal)
+    PanelOverlayPortalHost(session.overlayPortal, tier = PortalLayerTier.CONTAINER_POPUP)
     PanelLayoutLockModalClearEffect(layoutLocked, subPanelNav, session)
     if (session.showEditExitConfirmation) {
         PanelEditExitConfirmationDialog(repository, session)
@@ -469,6 +530,7 @@ internal fun PanelModalsHost(
             lockedPageId = session.editingComponentPageId,
             repository = repository,
             systemController = systemController,
+            onRegisterDismissHandler = { session.activeComponentEditorDismissHandler = it },
             onDismiss = session::dismissComponentEditor
         )
     }
@@ -481,9 +543,12 @@ internal fun PanelModalsHost(
             currentScopeId = activeScopeId,
             currentTruePageIndex = visibleTrueIndices.getOrNull(pagerState.currentRealPage) ?: 0,
             animMs = overlayAnimMs,
-            repository = repository
+            repository = repository,
+            onRegisterDismissHandler = { session.activeSubPanelEditorDismissHandler = it }
         )
     }
+
+    PanelOverlayPortalHost(session.overlayPortal, tier = PortalLayerTier.FLOATING_OVERLAY)
 
     CardDragTrashBinOverlay(
         state = session.cardDragTrashState,
@@ -794,6 +859,30 @@ private fun openThemeAppearanceSubmenu(session: PanelSessionUiState, initialSect
     session.showThemeAppearance = true
 }
 
+internal enum class CommandSheetEditToggleOutcome {
+    BLOCKED_BY_GUARD,
+    ENTERED_EDIT,
+    ENTER_FAILED,
+    EXIT_REQUESTED
+}
+
+internal fun executeCommandSheetEditToggle(
+    repository: MinusOneRepository,
+    session: PanelSessionUiState,
+    isEditMode: Boolean,
+    allowLayoutEdit: () -> Boolean
+): CommandSheetEditToggleOutcome {
+    if (!allowLayoutEdit()) return CommandSheetEditToggleOutcome.BLOCKED_BY_GUARD
+    if (!isEditMode) {
+        if (!repository.setEditMode(true)) return CommandSheetEditToggleOutcome.ENTER_FAILED
+        session.showNineKeyMenu = false
+        return CommandSheetEditToggleOutcome.ENTERED_EDIT
+    }
+    session.requestFinishEditing(repository)
+    session.showNineKeyMenu = false
+    return CommandSheetEditToggleOutcome.EXIT_REQUESTED
+}
+
 private fun toggleCommandSheetEditMode(
     context: Context,
     repository: MinusOneRepository,
@@ -801,14 +890,14 @@ private fun toggleCommandSheetEditMode(
     isEditMode: Boolean,
     allowLayoutEdit: () -> Boolean
 ) {
-    if (!allowLayoutEdit()) return
-    if (!isEditMode) {
-        repository.setEditMode(true)
-        Toast.makeText(context, "已进入编辑模式，长按卡片拖动", Toast.LENGTH_SHORT).show()
-    } else {
-        session.requestFinishEditing(repository)
+    when (executeCommandSheetEditToggle(repository, session, isEditMode, allowLayoutEdit)) {
+        CommandSheetEditToggleOutcome.ENTERED_EDIT ->
+            Toast.makeText(context, "已进入编辑模式，长按卡片拖动", Toast.LENGTH_SHORT).show()
+        CommandSheetEditToggleOutcome.ENTER_FAILED ->
+            Toast.makeText(context, "进入编辑模式失败，请检查布局锁定后重试", Toast.LENGTH_SHORT).show()
+        CommandSheetEditToggleOutcome.BLOCKED_BY_GUARD,
+        CommandSheetEditToggleOutcome.EXIT_REQUESTED -> Unit
     }
-    session.showNineKeyMenu = false
 }
 
 private fun toggleLockOpenPage(context: Context, repository: MinusOneRepository, targetId: String) {

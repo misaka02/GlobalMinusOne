@@ -69,7 +69,7 @@ class SuspensionBallGeometryAndWebDavTunnelTest {
             radiusDp = radiusDp,
             density = density
         )
-        assertEquals(0.02f, pctX, 0.001f)
+        assertEquals(0.0f, pctX, 0.001f)
         assertEquals(0.5f, pctY, 0.01f)
     }
 

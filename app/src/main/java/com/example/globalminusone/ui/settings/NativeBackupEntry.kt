@@ -50,6 +50,23 @@ import java.io.ByteArrayInputStream
 import java.io.File
 import com.example.globalminusone.ui.shared.WorkspaceDialogFrame
 
+internal data class NativeBackupRestoreUiOutcome(
+    val keepPendingDialogOpen: Boolean,
+    val message: String
+)
+
+internal fun resolveNativeBackupRestoreGuardRejection(): NativeBackupRestoreUiOutcome =
+    NativeBackupRestoreUiOutcome(
+        keepPendingDialogOpen = false,
+        message = "恢复前请先结束面板编辑并解锁布局。"
+    )
+
+internal fun resolveNativeBackupRestoreFailure(error: Throwable): NativeBackupRestoreUiOutcome =
+    NativeBackupRestoreUiOutcome(
+        keepPendingDialogOpen = false,
+        message = error.message?.takeIf { it.isNotBlank() } ?: "恢复失败"
+    )
+
 @Composable
 fun NativeBackupEntry(
     repository: MinusOneRepository,
@@ -78,10 +95,11 @@ fun NativeBackupEntry(
     var lastAutoLaunchToken by rememberSaveable { mutableLongStateOf(0L) }
     var preferPageAppendMode by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(store) {
-        withContext(Dispatchers.IO) {
-            recovery = store.latestRecoveryFile()
-            unresolvedTxs = RestoreTransactionJournal.listUnresolved(context.filesDir)
+        val (latestRecovery, unresolved) = withContext(Dispatchers.IO) {
+            store.latestRecoveryFile() to RestoreTransactionJournal.listUnresolved(context.filesDir)
         }
+        recovery = latestRecovery
+        unresolvedTxs = unresolved
     }
     fun work(action: suspend () -> Unit) {
         if (busy) return
@@ -198,12 +216,16 @@ fun NativeBackupEntry(
                 },
                 onDismissTx = { tx ->
                     work {
-                        val cleared = withContext(Dispatchers.IO) {
+                        val (cleared, nextUnresolved, nextRecovery) = withContext(Dispatchers.IO) {
                             val ok = RestoreTransactionJournal.dismissUnresolved(context.filesDir, tx.txId)
-                            unresolvedTxs = RestoreTransactionJournal.listUnresolved(context.filesDir)
-                            recovery = store.latestRecoveryFile()
-                            ok
+                            Triple(
+                                ok,
+                                RestoreTransactionJournal.listUnresolved(context.filesDir),
+                                store.latestRecoveryFile()
+                            )
                         }
+                        unresolvedTxs = nextUnresolved
+                        recovery = nextRecovery
                         message = if (cleared) "已清除该未决恢复记录；恢复前备份仍保留在恢复目录中。"
                         else "未能清除该未决恢复记录，请检查存储状态后重试。"
                     }
@@ -252,21 +274,29 @@ fun NativeBackupEntry(
             onDismiss = { if (!busy) pending = null },
             onConfirm = { selection ->
                 if (repository.state.value.editMode || repository.state.value.advancedConfig.layoutLocked) {
-                    message = "恢复前请先结束面板编辑并解锁布局。"
+                    val outcome = resolveNativeBackupRestoreGuardRejection()
+                    if (!outcome.keepPendingDialogOpen) pending = null
+                    message = outcome.message
                 } else work {
                     runCatchingCancellable { withContext(Dispatchers.IO) { store.restoreSelective(backup, selection) } }
                         .onSuccess {
+                            val nextUnresolved = withContext(Dispatchers.IO) {
+                                RestoreTransactionJournal.listUnresolved(context.filesDir)
+                            }
                             recovery = it
-                            unresolvedTxs = withContext(Dispatchers.IO) { RestoreTransactionJournal.listUnresolved(context.filesDir) }
+                            unresolvedTxs = nextUnresolved
                             pending = null
                             message = "导入已完成。恢复前备份已保留，可点击“另存恢复前备份”保存。若包含小部件或 SAF 目录卡片，请检查对应系统授权。"
                         }
                         .onFailure {
-                            withContext(Dispatchers.IO) {
-                                recovery = store.latestRecoveryFile()
-                                unresolvedTxs = RestoreTransactionJournal.listUnresolved(context.filesDir)
+                            val (nextRecovery, nextUnresolved) = withContext(Dispatchers.IO) {
+                                store.latestRecoveryFile() to RestoreTransactionJournal.listUnresolved(context.filesDir)
                             }
-                            message = it.message ?: "恢复失败"
+                            recovery = nextRecovery
+                            unresolvedTxs = nextUnresolved
+                            val outcome = resolveNativeBackupRestoreFailure(it)
+                            if (!outcome.keepPendingDialogOpen) pending = null
+                            message = outcome.message
                         }
                 }
             }

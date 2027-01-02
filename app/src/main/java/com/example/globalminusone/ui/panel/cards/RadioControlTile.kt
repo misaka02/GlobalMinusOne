@@ -17,16 +17,37 @@ import com.example.globalminusone.ui.shared.GmoButtonTone
 import com.example.globalminusone.ui.shared.GmoTextButton
 import com.example.globalminusone.ui.shared.GmoTonalButton
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.StateFlow
 import com.example.globalminusone.system.media.RadioController
 import com.example.globalminusone.system.media.RadioKind
 import com.example.globalminusone.system.media.RadioState
+import com.example.globalminusone.system.privilege.RootCommandResult
 import com.example.globalminusone.system.privilege.RootStatus
 import com.example.globalminusone.system.SystemController
 import com.example.globalminusone.system.media.supportsPublicRadioToggle
 import com.example.globalminusone.ui.panel.PanelAlertDialog
+
+internal data class RadioAuthOutcome(
+    val nextBackend: RadioController.Backend?,
+    val message: String
+)
+
+internal fun resolveShizukuAuthOutcome(granted: Boolean): RadioAuthOutcome =
+    if (granted) {
+        RadioAuthOutcome(RadioController.Backend.SHIZUKU, "Shizuku 已授权并切换，下次点按直接操作")
+    } else {
+        RadioAuthOutcome(null, "Shizuku 尚未授权，保持当前控制方式")
+    }
+
+internal fun resolveRootAuthOutcome(result: RootCommandResult): RadioAuthOutcome =
+    if (result.status == RootStatus.Granted) {
+        RadioAuthOutcome(RadioController.Backend.ROOT, "Root 已授权并切换，下次点按直接操作")
+    } else {
+        RadioAuthOutcome(null, result.reason.ifBlank { "Root 未授权，保持当前控制方式" })
+    }
 
 private fun radioLabel(state: RadioState) = when (state) {
     RadioState.On -> "已开启"; RadioState.Off -> "已关闭"
@@ -62,6 +83,23 @@ internal fun RadioControlTileContent(kind: RadioKind, control: RadioCardControl,
         onDispose { if (expanded) control.stopObserving() }
     }
     LaunchedEffect(expanded, root, backend) { if (expanded) control.refresh(kind) }
+    fun launchExclusive(block: suspend (Job?) -> Unit) {
+        pending?.cancel()
+        busy = true
+        val launched = scope.launch(start = CoroutineStart.LAZY) {
+            val currentJob = coroutineContext[Job]
+            try {
+                block(currentJob)
+            } finally {
+                if (pending === currentJob) {
+                    pending = null
+                    busy = false
+                }
+            }
+        }
+        pending = launched
+        launched.start()
+    }
     fun toggle() {
         if (busy) return
         if ((backend == RadioController.Backend.ROOT && root != RootStatus.Granted) ||
@@ -71,20 +109,26 @@ internal fun RadioControlTileContent(kind: RadioKind, control: RadioCardControl,
             if (control.openOfficialControl(kind)) onRequestClose() else { message = "系统控制界面不可用"; opened = true }
             return
         }
-        busy = true
-        pending = scope.launch {
+        launchExclusive { currentJob ->
             try {
                 control.refresh(kind)
+                if (pending !== currentJob) return@launchExclusive
                 val actual = (if (kind == RadioKind.WIFI) control.wifi else control.bluetooth).value
-                if (actual !in setOf(RadioState.On, RadioState.Off)) { message = "系统状态尚未确认，请刷新后重试"; opened = true }
-                else {
+                if (actual !in setOf(RadioState.On, RadioState.Off)) {
+                    message = "系统状态尚未确认，请刷新后重试"; opened = true
+                } else {
                     val result = control.setEnabled(kind, actual != RadioState.On)
+                    if (pending !== currentJob) return@launchExclusive
                     message = result.message
-                    if (!result.succeeded) { opened = true }
+                    if (!result.succeeded) opened = true
                 }
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { message = "操作未确认，请检查控制方式"; opened = true }
-            finally { busy = false }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (pending === currentJob) {
+                    message = "操作未确认，请检查控制方式"; opened = true
+                }
+            }
         }
     }
     SwitchTileComponent(title = name, icon = if (kind == RadioKind.WIFI) Icons.Rounded.Wifi else Icons.Rounded.Bluetooth,
@@ -104,7 +148,22 @@ internal fun RadioControlTileContent(kind: RadioKind, control: RadioCardControl,
                         Text("取消操作")
                     }
                 }
-                GmoTextButton(enabled = !busy, contentColor = gmo.accentText, onClick = { pending = scope.launch { control.refresh(kind) } }) {
+                GmoTextButton(
+                    enabled = !busy,
+                    contentColor = gmo.accentText,
+                    onClick = {
+                        if (busy) return@GmoTextButton
+                        launchExclusive { currentJob ->
+                            try {
+                                control.refresh(kind)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                if (pending === currentJob) message = "刷新状态失败，请稍后重试"
+                            }
+                        }
+                    }
+                ) {
                     Text("刷新状态")
                 }
             }
@@ -129,6 +188,7 @@ internal fun RadioControlSettingsContent(control: RadioCardControl, authorizatio
     var pending by remember { mutableStateOf<Job?>(null) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf("") }
+    var authRequestToken by remember { mutableLongStateOf(0L) }
     val waiting = busy || authorizationPending
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
@@ -141,6 +201,7 @@ internal fun RadioControlSettingsContent(control: RadioCardControl, authorizatio
             tone = if (backend == RadioController.Backend.PUBLIC) GmoButtonTone.ACCENT_SOFT else GmoButtonTone.NEUTRAL,
             modifier = Modifier.fillMaxWidth(),
             onClick = {
+                authRequestToken += 1L
                 control.selectBackend(RadioController.Backend.PUBLIC)
                 message = "已选择系统控制"
             }
@@ -150,13 +211,20 @@ internal fun RadioControlSettingsContent(control: RadioCardControl, authorizatio
             tone = if (backend == RadioController.Backend.SHIZUKU) GmoButtonTone.ACCENT_SOFT else GmoButtonTone.NEUTRAL,
             modifier = Modifier.fillMaxWidth(),
             onClick = {
-                control.selectBackend(RadioController.Backend.SHIZUKU)
-                if (control.hasShizukuAuthorization()) message = "已复用 Shizuku 授权"
-                else {
+                if (control.hasShizukuAuthorization()) {
+                    authRequestToken += 1L
+                    control.selectBackend(RadioController.Backend.SHIZUKU)
+                    message = "已复用 Shizuku 授权"
+                } else {
+                    val token = ++authRequestToken
                     busy = true
                     pending = authorization.requestShizukuAuthorization { granted ->
+                        if (token != authRequestToken) return@requestShizukuAuthorization
                         busy = false
-                        message = if (granted) "Shizuku 已授权，下次点按直接切换" else "Shizuku 尚未授权"
+                        pending = null
+                        val outcome = resolveShizukuAuthOutcome(granted)
+                        outcome.nextBackend?.let(control::selectBackend)
+                        message = outcome.message
                     }
                 }
             }
@@ -166,17 +234,33 @@ internal fun RadioControlSettingsContent(control: RadioCardControl, authorizatio
             tone = if (backend == RadioController.Backend.ROOT) GmoButtonTone.ACCENT_SOFT else GmoButtonTone.NEUTRAL,
             modifier = Modifier.fillMaxWidth(),
             onClick = {
-                control.selectBackend(RadioController.Backend.ROOT)
-                if (root == RootStatus.Granted) message = "已复用 Root 会话"
-                else {
+                if (root == RootStatus.Granted) {
+                    authRequestToken += 1L
+                    control.selectBackend(RadioController.Backend.ROOT)
+                    message = "已复用 Root 会话"
+                } else {
+                    val token = ++authRequestToken
                     busy = true
-                    pending = authorization.requestRootAuthorization { result -> busy = false; message = result.reason }
+                    pending = authorization.requestRootAuthorization { result ->
+                        if (token != authRequestToken) return@requestRootAuthorization
+                        busy = false
+                        pending = null
+                        val outcome = resolveRootAuthOutcome(result)
+                        outcome.nextBackend?.let(control::selectBackend)
+                        message = outcome.message
+                    }
                 }
             }
         ) { Text(if (backend == RadioController.Backend.ROOT) "✓ Root" else "Root") }
         if (waiting) {
             LinearProgressIndicator(color = gmo.accent, trackColor = gmo.surfaceTrack, modifier = Modifier.fillMaxWidth())
-            GmoTextButton(contentColor = gmo.destructive, onClick = { pending?.cancel(); pending = null; busy = false; message = "已取消本次等待" }) {
+            GmoTextButton(contentColor = gmo.destructive, onClick = {
+                authRequestToken += 1L
+                pending?.cancel()
+                pending = null
+                busy = false
+                message = "已取消本次等待"
+            }) {
                 Text("取消等待")
             }
         }

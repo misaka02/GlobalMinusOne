@@ -241,7 +241,7 @@ class StepUi6aEditSafetyAndConfirmTest {
         session.togglePanelGeometryOverlay { true }
         session.previewPanelTheme = preview
         var committed: ThemeConfig? = null
-        session.togglePanelGeometryOverlayWithCommit(allowLayoutEdit = { true }, onCommitPreview = { committed = it })
+        session.togglePanelGeometryOverlayWithCommit(allowLayoutEdit = { true }, onCommitPreview = { committed = it; true })
         assertFalse(session.panelGeometryExpanded)
         assertNull(session.previewPanelTheme)
         assertEquals(preview, committed)
@@ -249,7 +249,7 @@ class StepUi6aEditSafetyAndConfirmTest {
         // Same for handleEditStudioDone while border overlay is open.
         session.togglePanelGeometryOverlay { true }
         session.previewPanelTheme = preview.copy(panelWidthPercent = 90)
-        session.handleEditStudioDone(repo, allowLayoutEdit = { true }, onCommitPreview = { committed = it })
+        session.handleEditStudioDone(repo, allowLayoutEdit = { true }, onCommitPreview = { committed = it; true })
         assertFalse(session.panelGeometryExpanded)
         assertEquals(90, committed?.panelWidthPercent)
 
@@ -265,18 +265,19 @@ class StepUi6aEditSafetyAndConfirmTest {
         assertTrue(session.showEditExitConfirmation)
         assertNotNull(session.afterEditExit)
 
-        // 3. Failed finishEditing returns false, stays in edit mode, and clears stale afterEditExit to prevent lock leaks.
+        // 3. Failed finishEditing returns false, stays in edit mode, and preserves afterEditExit for retry.
         prefs.failCommit = true
         assertFalse(session.finishEditing(repo, save = true))
         assertTrue(repo.state.value.editMode)
         assertEquals(0, followUpRan)
-        assertNull("afterEditExit must clear on failed finishEditing to prevent stale lock leak", session.afterEditExit)
+        assertNotNull("afterEditExit must remain queued when finishEditing fails so user retry runs it", session.afterEditExit)
 
-        // Retrying after storage recovers exits edit mode cleanly without re-firing stale callback.
+        // Retrying after storage recovers exits edit mode and executes queued follow-up exactly once.
         prefs.failCommit = false
         assertTrue(session.finishEditing(repo, save = true))
         assertFalse(repo.state.value.editMode)
-        assertEquals(0, followUpRan)
+        assertEquals(1, followUpRan)
+        assertNull(session.afterEditExit)
     }
 
     @Test

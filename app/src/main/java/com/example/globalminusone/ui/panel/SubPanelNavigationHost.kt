@@ -69,7 +69,7 @@ internal class SubPanelNavigationController(
         private set
 
     private var pageMemory by mutableStateOf(
-        resolveSubPanelEntryPageMemory(repository.state.value, stack)
+        resolveInitialPageMemory(repository.state.value, stack)
     )
     private var suppressPageAnimUntilMs: Long = 0L
 
@@ -114,14 +114,38 @@ internal class SubPanelNavigationController(
         if (editingSubPanelId != null && editingSubPanelId !in validIds) editingSubPanelId = null
     }
 
+    private fun persistCurrentScopePageMemory(scopeId: String = stack.currentId.orEmpty()) {
+        val latest = repository.state.value
+        val curPage = latest.pages.getOrNull(latest.currentPageIndex) ?: return
+        if (curPage.subPanelId != scopeId) return
+        pageMemory = pageMemory + (scopeId to curPage.id)
+        if (scopeId.isNotEmpty()) {
+            repository.recordSubPanelLastPage(scopeId, curPage.id)
+        }
+    }
+
+    private fun resolveTargetPageIndexForScope(
+        state: com.example.globalminusone.data.GlobalMinusOneState,
+        targetScopeId: String
+    ): Int {
+        val owned = state.pages.withIndex().filter { it.value.subPanelId == targetScopeId }
+        if (owned.isEmpty()) return -1
+        val validIds = owned.mapTo(HashSet()) { it.value.id }
+        val sub = targetScopeId.takeIf { it.isNotEmpty() }?.let { id ->
+            state.subPanels.firstOrNull { it.id == id }
+        }
+        val preferredId = listOfNotNull(
+            sub?.lockedOpenPageId?.takeIf { sub.openPageMode == PanelOpenPageMode.LOCKED_PAGE },
+            pageMemory[targetScopeId]
+        ).firstOrNull { it.isNotBlank() && it in validIds }
+        return owned.firstOrNull { it.value.id == preferredId }?.index ?: owned.first().index
+    }
+
     private fun alignCurrentPageToScope(targetScopeId: String) {
         val latest = repository.state.value
         val curPage = latest.pages.getOrNull(latest.currentPageIndex)
         if (curPage == null || curPage.subPanelId != targetScopeId) {
-            val rememberedId = pageMemory[targetScopeId]
-            val targetIdx = latest.pages.indexOfFirst { it.id == rememberedId && it.subPanelId == targetScopeId }
-                .takeIf { it >= 0 }
-                ?: latest.pages.indexOfFirst { it.subPanelId == targetScopeId }
+            val targetIdx = resolveTargetPageIndexForScope(latest, targetScopeId)
             if (targetIdx >= 0 && targetIdx != latest.currentPageIndex) {
                 repository.setCurrentPageIndex(targetIdx)
             }
@@ -130,15 +154,9 @@ internal class SubPanelNavigationController(
 
     fun switchScope(currentScopeId: String, nextScopeId: String, nextStack: SubPanelNavStack) {
         prepareScopeTransition(clearTransition = false)
+        persistCurrentScopePageMemory(currentScopeId)
         val latest = repository.state.value
-        val curPage = latest.pages.getOrNull(latest.currentPageIndex)
-        if (curPage != null && curPage.subPanelId == currentScopeId) {
-            pageMemory = pageMemory + (currentScopeId to curPage.id)
-        }
-        val rememberedId = pageMemory[nextScopeId]
-        val targetIdx = latest.pages.indexOfFirst { it.id == rememberedId && it.subPanelId == nextScopeId }
-            .takeIf { it >= 0 }
-            ?: latest.pages.indexOfFirst { it.subPanelId == nextScopeId }
+        val targetIdx = resolveTargetPageIndexForScope(latest, nextScopeId)
         stack = nextStack
         if (targetIdx >= 0 && targetIdx != latest.currentPageIndex) {
             repository.setCurrentPageIndex(targetIdx)
@@ -157,28 +175,67 @@ internal class SubPanelNavigationController(
         }
     }
 
+    private fun applyOpenTarget(
+        latest: com.example.globalminusone.data.GlobalMinusOneState,
+        target: com.example.globalminusone.data.policy.PanelOpenPageTarget
+    ) {
+        if (target.subPanelStack != stack) {
+            prepareScopeTransition(clearTransition = true)
+            stack = target.subPanelStack
+            pageMemory = pageMemory + resolveSubPanelEntryPageMemory(latest, target.subPanelStack)
+        }
+        if (target.pageIndex != latest.currentPageIndex) {
+            suppressPageAnimUntilMs = clockMs() + 180L
+            repository.setCurrentPageIndex(target.pageIndex)
+        }
+    }
+
     fun applySession(session: ActivePanelSession) {
         val latest = repository.state.value
         val rootId = session.boundSubPanelId?.takeIf { id ->
             session.rootMode && id.isNotBlank() && latest.subPanels.any { it.id == id }
         }
         if (rootId == null) {
+            val prevRootId = sessionRootSubPanelId
+            if (prevRootId != null) {
+                persistCurrentScopePageMemory(stack.currentId.orEmpty())
+                sessionRootSubPanelId = null
+                val latestAfter = repository.state.value
+                val pkg = repository.currentForegroundPackage.value
+                val target = resolvePanelOpenTarget(latestAfter, pkg, signalReader(pkg))
+                if (target != null) {
+                    applyOpenTarget(latestAfter, target)
+                } else {
+                    if (stack.depth > 0) {
+                        prepareScopeTransition(clearTransition = true)
+                        stack = SubPanelNavStack()
+                    }
+                    suppressPageAnimUntilMs = clockMs() + 180L
+                    alignCurrentPageToScope("")
+                }
+                return
+            }
             sessionRootSubPanelId = null
             reconcileActiveScope(applyLocked = true)
             return
         }
+        val currentScopeId = stack.currentId.orEmpty()
+        if (currentScopeId != rootId) {
+            persistCurrentScopePageMemory(currentScopeId)
+        }
+        val latestAfterSave = repository.state.value
         sessionRootSubPanelId = rootId
         val rootStack = SubPanelNavStack(listOf(rootId))
         if (stack != rootStack) {
             prepareScopeTransition(clearTransition = true)
             stack = rootStack
         }
-        val sub = latest.subPanels.firstOrNull { it.id == rootId }
-        val ownedPages = latest.pages.withIndex().filter { it.value.subPanelId == rootId }
+        val sub = latestAfterSave.subPanels.firstOrNull { it.id == rootId }
+        val ownedPages = latestAfterSave.pages.withIndex().filter { it.value.subPanelId == rootId }
         if (ownedPages.isEmpty()) return
         val desiredId = resolveSubPanelLandingPageId(sub, ownedPages, session, pageMemory)
         val targetIdx = ownedPages.firstOrNull { it.value.id == desiredId }?.index ?: ownedPages.first().index
-        if (targetIdx != latest.currentPageIndex) {
+        if (targetIdx != latestAfterSave.currentPageIndex) {
             suppressPageAnimUntilMs = clockMs() + 180L
             repository.setCurrentPageIndex(targetIdx)
         }
@@ -243,14 +300,8 @@ internal class SubPanelNavigationController(
         transitionDirection = SubPanelTransitionDirection.NONE
         transitionAnchorBounds = null
         suppressPageAnimUntilMs = 0L
-        val rootId = sessionRootSubPanelId
-        if (rootId != null) {
-            val latest = repository.state.value
-            val curPage = latest.pages.getOrNull(latest.currentPageIndex)
-            if (curPage != null && curPage.subPanelId == rootId) {
-                pageMemory = pageMemory + (rootId to curPage.id)
-                repository.recordSubPanelLastPage(rootId, curPage.id)
-            }
+        persistCurrentScopePageMemory(stack.currentId.orEmpty())
+        if (sessionRootSubPanelId != null) {
             return
         }
         reconcileActiveScope(applyLocked = true)
@@ -265,7 +316,7 @@ internal class SubPanelNavigationController(
         sessionRootSubPanelId = null
         val restoredStack = resolveInitialSubPanelStack(latest)
         stack = restoredStack
-        pageMemory = resolveSubPanelEntryPageMemory(latest, restoredStack)
+        pageMemory = resolveInitialPageMemory(latest, restoredStack)
         suppressPageAnimUntilMs = clockMs() + 180L
         reconcileActiveScope(applyLocked = applyLocked)
     }
@@ -276,15 +327,7 @@ internal class SubPanelNavigationController(
         val pkg = repository.currentForegroundPackage.value
         val target = if (applyLocked) resolvePanelOpenTarget(latest, pkg, signalReader(pkg)) else null
         if (target != null) {
-            if (target.subPanelStack != stack) {
-                prepareScopeTransition(clearTransition = true)
-                stack = target.subPanelStack
-                pageMemory = pageMemory + resolveSubPanelEntryPageMemory(latest, target.subPanelStack)
-            }
-            if (target.pageIndex != latest.currentPageIndex) {
-                suppressPageAnimUntilMs = clockMs() + 180L
-                repository.setCurrentPageIndex(target.pageIndex)
-            }
+            applyOpenTarget(latest, target)
             return
         }
         if (latest.advancedConfig.panelOpenPageMode == com.example.globalminusone.data.policy.PanelOpenPageMode.LAST_VISITED) {
@@ -297,6 +340,20 @@ internal class SubPanelNavigationController(
             }
         }
     }
+}
+
+private fun resolveInitialPageMemory(
+    state: com.example.globalminusone.data.GlobalMinusOneState,
+    stack: SubPanelNavStack
+): Map<String, String> {
+    val persisted = buildMap {
+        for (sub in state.subPanels) {
+            if (sub.id.isNotBlank() && sub.lastPageId.isNotBlank()) {
+                put(sub.id, sub.lastPageId)
+            }
+        }
+    }
+    return persisted + resolveSubPanelEntryPageMemory(state, stack)
 }
 
 private fun resolveSubPanelLandingPageId(
@@ -476,8 +533,10 @@ internal fun SubPanelEditorOverlayHost(
     currentScopeId: String,
     currentTruePageIndex: Int,
     animMs: Int,
-    repository: MinusOneRepository
+    repository: MinusOneRepository,
+    onRegisterDismissHandler: (((() -> Unit)?) -> Unit)? = null
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     val targetSubPanel = controller.editingSubPanelId?.let { targetSubId ->
         subPanels.firstOrNull { it.id == targetSubId }
     }
@@ -500,8 +559,15 @@ internal fun SubPanelEditorOverlayHost(
                 }
             },
             onDeleteSubPanel = {
-                controller.deleteSubPanel(currentScopeId, modalSubPanel.id)
+                if (!controller.deleteSubPanel(currentScopeId, modalSubPanel.id)) {
+                    android.widget.Toast.makeText(
+                        context,
+                        "删除子面板失败，请检查布局锁定状态后重试",
+                        android.widget.Toast.LENGTH_SHORT
+                    ).show()
+                }
             },
+            onRegisterDismissHandler = onRegisterDismissHandler,
             onDismiss = { controller.dismissSubPanelEditor() }
         )
     }

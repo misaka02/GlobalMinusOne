@@ -81,6 +81,9 @@ internal fun WorkspaceDialogFrame(
     dismissOnClickOutside: Boolean = true,
     dismissOnBackPress: Boolean = dismissOnClickOutside,
     scrollableContent: Boolean = false,
+    maxWidthDp: Float = 460f,
+    widthFraction: Float = 0.92f,
+    pinnedHeaderContent: (@Composable ColumnScope.() -> Unit)? = null,
     confirmButton: (@Composable FlowRowScope.() -> Unit)? = null,
     dismissButton: (@Composable FlowRowScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
@@ -111,18 +114,23 @@ internal fun WorkspaceDialogFrame(
                     .statusBarsPadding()
                     .navigationBarsPadding()
                     .imePadding()
-                    .padding(vertical = 12.dp),
+                    .padding(vertical = 10.dp),
                 contentAlignment = Alignment.Center
             ) {
                 val maxHeightDp = resolveWorkspaceDialogMaxHeightDp(
                     screenHeightDp = screenHeightDp,
                     availableHeightDp = maxHeight.value
                 )
-                val useScrollableChrome = scrollableContent && shouldUseScrollableDialogChrome(maxHeightDp, fontScale)
+                val useScrollableChrome = scrollableContent &&
+                    shouldUseScrollableWorkspaceDialogChrome(
+                        dialogHeightDp = maxHeightDp,
+                        fontScale = fontScale,
+                        hasPinnedHeader = pinnedHeaderContent != null
+                    )
                 Surface(
                     modifier = Modifier
-                        .widthIn(max = 460.dp)
-                        .fillMaxWidth(0.92f)
+                        .widthIn(max = maxWidthDp.dp)
+                        .fillMaxWidth(widthFraction.coerceIn(0.75f, 0.98f))
                         .heightIn(max = maxHeightDp.dp)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -140,6 +148,7 @@ internal fun WorkspaceDialogFrame(
                         dismissEnabled = dismissOnBackPress,
                         scrollableContent = scrollableContent,
                         useScrollableChrome = useScrollableChrome,
+                        pinnedHeaderContent = pinnedHeaderContent,
                         onDismiss = onDismiss,
                         confirmButton = confirmButton,
                         dismissButton = dismissButton,
@@ -159,6 +168,7 @@ private fun WorkspaceDialogCardContent(
     dismissEnabled: Boolean,
     scrollableContent: Boolean,
     useScrollableChrome: Boolean,
+    pinnedHeaderContent: (@Composable ColumnScope.() -> Unit)?,
     onDismiss: () -> Unit,
     confirmButton: (@Composable FlowRowScope.() -> Unit)?,
     dismissButton: (@Composable FlowRowScope.() -> Unit)?,
@@ -167,14 +177,14 @@ private fun WorkspaceDialogCardContent(
     val colors = GmoTheme.colors
     val chromeModifier = Modifier
         .fillMaxWidth()
-        .padding(horizontal = 18.dp, vertical = 14.dp)
+        .padding(horizontal = 16.dp, vertical = 12.dp)
         .then(if (useScrollableChrome) Modifier.verticalScroll(rememberScrollState()) else Modifier)
     Column(chromeModifier) {
         Android12WindowKeyGuard()
         Box(
             Modifier
                 .align(Alignment.CenterHorizontally)
-                .padding(bottom = 10.dp)
+                .padding(bottom = 8.dp)
                 .size(width = 32.dp, height = 3.5.dp)
                 .clip(CircleShape)
                 .background(colors.surfaceTrack)
@@ -185,7 +195,15 @@ private fun WorkspaceDialogCardContent(
             dismissEnabled = dismissEnabled,
             onDismiss = onDismiss
         )
-        Spacer(Modifier.height(12.dp))
+        if (pinnedHeaderContent != null) {
+            Spacer(Modifier.height(8.dp))
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                content = pinnedHeaderContent
+            )
+        }
+        Spacer(Modifier.height(10.dp))
         val bodyModifier = when {
             useScrollableChrome -> Modifier.fillMaxWidth()
             scrollableContent -> Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
@@ -195,9 +213,9 @@ private fun WorkspaceDialogCardContent(
             content()
         }
         if (confirmButton != null || dismissButton != null) {
-            Spacer(Modifier.height(12.dp))
-            HorizontalDivider(color = colors.hairline, thickness = 1.dp)
             Spacer(Modifier.height(10.dp))
+            HorizontalDivider(color = colors.hairline, thickness = 1.dp)
+            Spacer(Modifier.height(8.dp))
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),

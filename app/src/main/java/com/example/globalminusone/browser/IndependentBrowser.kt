@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
@@ -52,6 +51,127 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+internal const val BROWSER_LOAD_TIMEOUT_MS: Long = 25_000L
+internal const val BROWSER_READER_EXTRACT_TIMEOUT_MS: Long = 10_000L
+
+internal enum class BrowserBackAction {
+    HIDE_CUSTOM_VIEW,
+    CANCEL_JS_DIALOG,
+    DISMISS_EXTERNAL_OPEN_CONFIRM,
+    DISMISS_DATA_CLEAR_CONFIRM,
+    DISMISS_HISTORY_CLEAR_CONFIRM,
+    DISMISS_CLOSE_ALL_TABS_CONFIRM,
+    DISMISS_REMOVE_BOOKMARK_CONFIRM,
+    DISMISS_MENU,
+    DISMISS_ZOOM,
+    DISMISS_TABS,
+    DISMISS_LIBRARY,
+    EXIT_READER_MODE,
+    CLOSE_FIND,
+    LEAVE_ADDRESS_EDITOR,
+    WEB_BACK_OR_HOME
+}
+
+internal fun resolveBrowserBackAction(
+    hasCustomView: Boolean,
+    hasJsDialog: Boolean,
+    hasPendingExternalOpen: Boolean,
+    confirmDataClear: Boolean,
+    confirmHistoryClear: Boolean,
+    confirmCloseAllTabs: Boolean,
+    hasPendingRemoveBookmark: Boolean,
+    menuOpen: Boolean,
+    zoomOpen: Boolean,
+    tabsOpen: Boolean,
+    hasLibraryPane: Boolean,
+    readerModeActive: Boolean,
+    findOpen: Boolean,
+    editingAddress: Boolean
+): BrowserBackAction = resolveBrowserModalBackAction(
+    hasCustomView = hasCustomView,
+    hasJsDialog = hasJsDialog,
+    hasPendingExternalOpen = hasPendingExternalOpen,
+    confirmDataClear = confirmDataClear,
+    confirmHistoryClear = confirmHistoryClear,
+    confirmCloseAllTabs = confirmCloseAllTabs,
+    hasPendingRemoveBookmark = hasPendingRemoveBookmark
+) ?: resolveBrowserChromeBackAction(
+    menuOpen = menuOpen,
+    zoomOpen = zoomOpen,
+    tabsOpen = tabsOpen,
+    hasLibraryPane = hasLibraryPane,
+    readerModeActive = readerModeActive,
+    findOpen = findOpen,
+    editingAddress = editingAddress
+)
+
+private fun resolveBrowserModalBackAction(
+    hasCustomView: Boolean,
+    hasJsDialog: Boolean,
+    hasPendingExternalOpen: Boolean,
+    confirmDataClear: Boolean,
+    confirmHistoryClear: Boolean,
+    confirmCloseAllTabs: Boolean,
+    hasPendingRemoveBookmark: Boolean
+): BrowserBackAction? = when {
+    hasCustomView -> BrowserBackAction.HIDE_CUSTOM_VIEW
+    hasJsDialog -> BrowserBackAction.CANCEL_JS_DIALOG
+    hasPendingExternalOpen -> BrowserBackAction.DISMISS_EXTERNAL_OPEN_CONFIRM
+    confirmDataClear -> BrowserBackAction.DISMISS_DATA_CLEAR_CONFIRM
+    confirmHistoryClear -> BrowserBackAction.DISMISS_HISTORY_CLEAR_CONFIRM
+    confirmCloseAllTabs -> BrowserBackAction.DISMISS_CLOSE_ALL_TABS_CONFIRM
+    hasPendingRemoveBookmark -> BrowserBackAction.DISMISS_REMOVE_BOOKMARK_CONFIRM
+    else -> null
+}
+
+private fun resolveBrowserChromeBackAction(
+    menuOpen: Boolean,
+    zoomOpen: Boolean,
+    tabsOpen: Boolean,
+    hasLibraryPane: Boolean,
+    readerModeActive: Boolean,
+    findOpen: Boolean,
+    editingAddress: Boolean
+): BrowserBackAction = when {
+    menuOpen -> BrowserBackAction.DISMISS_MENU
+    zoomOpen -> BrowserBackAction.DISMISS_ZOOM
+    tabsOpen -> BrowserBackAction.DISMISS_TABS
+    hasLibraryPane -> BrowserBackAction.DISMISS_LIBRARY
+    readerModeActive -> BrowserBackAction.EXIT_READER_MODE
+    findOpen -> BrowserBackAction.CLOSE_FIND
+    editingAddress -> BrowserBackAction.LEAVE_ADDRESS_EDITOR
+    else -> BrowserBackAction.WEB_BACK_OR_HOME
+}
+
+internal data class BrowserTransientChromeState(
+    val readerArticle: ReaderArticle? = null,
+    val readerLoading: Boolean = false,
+    val error: String? = null,
+    val progress: Int = 100,
+    val findOpen: Boolean = false,
+    val findText: String = "",
+    val matches: String = "0 / 0",
+    val confirmCloseAllTabs: Boolean = false,
+    val pendingRemoveBookmark: BrowserLink? = null
+)
+
+internal fun resetBrowserTransientChromeForContextSwitch(
+    restorationError: String? = null
+): BrowserTransientChromeState = BrowserTransientChromeState(
+    readerArticle = null,
+    readerLoading = false,
+    error = restorationError,
+    progress = 100,
+    findOpen = false,
+    findText = "",
+    matches = "0 / 0",
+    confirmCloseAllTabs = false,
+    pendingRemoveBookmark = null
+)
+
+internal fun shouldTriggerBrowserLoadTimeout(progress: Int, url: String): Boolean =
+    progress in 1..99 && url != "about:blank"
 
 @Composable
 internal fun IndependentBrowser(
@@ -96,6 +216,43 @@ internal fun IndependentBrowser(
         val modeSnapshot = privateMode
         onDispose { if (modeSnapshot) privateProfile.finishIfUnbound() }
     }
+    var progress by remember { mutableIntStateOf(100) }
+    var canForward by remember { mutableStateOf(false) }
+    var tabsOpen by remember { mutableStateOf(false) }
+    var confirmCloseAllTabs by remember { mutableStateOf(false) }
+    var libraryPane by remember { mutableStateOf<String?>(null) }
+    var pendingRemoveBookmark by remember { mutableStateOf<BrowserLink?>(null) }
+    var confirmHistoryClear by remember { mutableStateOf(false) }
+    var confirmDataClear by remember { mutableStateOf(false) }
+    var menuOpen by remember { mutableStateOf(false) }
+    var zoomOpen by remember { mutableStateOf(false) }
+    var cancelZoom by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pagePercent by remember { mutableIntStateOf(100) }
+    var error by remember { mutableStateOf(tab.restorationError) }
+    var providerAvailable by remember { mutableStateOf(true) }
+    var findOpen by remember { mutableStateOf(false) }
+    var findText by remember { mutableStateOf("") }
+    var matches by remember { mutableStateOf("0 / 0") }
+    val findFocusRequester = remember { FocusRequester() }
+
+    var readerArticle by remember { mutableStateOf<ReaderArticle?>(null) }
+    var readerLoading by remember { mutableStateOf(false) }
+    var readerTheme by remember { mutableStateOf(if (session.nightMode) ReaderPaperTheme.NIGHT else ReaderPaperTheme.SEPIA) }
+    var pendingExternalOpenUrl by remember { mutableStateOf<String?>(null) }
+
+    fun resetTransientChrome(restorationError: String? = null) {
+        val clean = resetBrowserTransientChromeForContextSwitch(restorationError)
+        readerArticle = clean.readerArticle
+        readerLoading = clean.readerLoading
+        error = clean.error
+        progress = clean.progress
+        findOpen = clean.findOpen
+        findText = clean.findText
+        matches = clean.matches
+        confirmCloseAllTabs = clean.confirmCloseAllTabs
+        pendingRemoveBookmark = clean.pendingRemoveBookmark
+    }
+
     LaunchedEffect(visible, privateMode, session.privateGracePeriodSec, privateUploadActive) {
         if (visible || !privateMode) {
             holdPrivateForUploadReturn = false
@@ -134,30 +291,9 @@ internal fun IndependentBrowser(
             privateTab = BrowserTab()
             editingAddress = false
             address = session.active.url.takeUnless { it == "about:blank" }.orEmpty()
+            resetTransientChrome(session.active.restorationError)
         }
     }
-
-    var progress by remember { mutableIntStateOf(100) }
-    var canForward by remember { mutableStateOf(false) }
-    var tabsOpen by remember { mutableStateOf(false) }
-    var libraryPane by remember { mutableStateOf<String?>(null) }
-    var confirmHistoryClear by remember { mutableStateOf(false) }
-    var confirmDataClear by remember { mutableStateOf(false) }
-    var menuOpen by remember { mutableStateOf(false) }
-    var zoomOpen by remember { mutableStateOf(false) }
-    var cancelZoom by remember { mutableStateOf<(() -> Unit)?>(null) }
-    var pagePercent by remember { mutableIntStateOf(100) }
-    var error by remember { mutableStateOf(tab.restorationError) }
-    var providerAvailable by remember { mutableStateOf(true) }
-    var findOpen by remember { mutableStateOf(false) }
-    var findText by remember { mutableStateOf("") }
-    var matches by remember { mutableStateOf("0 / 0") }
-    val findFocusRequester = remember { FocusRequester() }
-
-    var readerArticle by remember { mutableStateOf<ReaderArticle?>(null) }
-    var readerLoading by remember { mutableStateOf(false) }
-    var readerTheme by remember { mutableStateOf(if (session.nightMode) ReaderPaperTheme.NIGHT else ReaderPaperTheme.SEPIA) }
-    var pendingExternalOpenUrl by remember { mutableStateOf<String?>(null) }
 
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -237,7 +373,7 @@ internal fun IndependentBrowser(
             showFeedback("已进入独立无痕窗口")
         }
         tabsOpen = false; libraryPane = null; confirmDataClear = false; confirmHistoryClear = false; pendingExternalOpenUrl = null
-        error = null; progress = 100
+        resetTransientChrome(if (privateMode) null else session.active.restorationError)
     }
 
     fun extractReaderContent(view: WebView?) {
@@ -279,6 +415,28 @@ internal fun IndependentBrowser(
         else { readerArticle = null; readerLoading = false }
     }
 
+    LaunchedEffect(progress, tab.id, privateMode, tab.url) {
+        if (shouldTriggerBrowserLoadTimeout(progress, tab.url)) {
+            delay(BROWSER_LOAD_TIMEOUT_MS)
+            if (shouldTriggerBrowserLoadTimeout(progress, tab.url)) {
+                runCatchingCancellable { native?.stopLoading() }
+                progress = 100
+                readerLoading = false
+                error = "页面加载超时，请检查网络后重试"
+            }
+        }
+    }
+
+    LaunchedEffect(readerLoading, progress, tab.id, privateMode, tab.url) {
+        if (readerLoading && progress >= 100 && tab.readerMode && tab.url != "about:blank") {
+            delay(BROWSER_READER_EXTRACT_TIMEOUT_MS)
+            if (readerLoading) {
+                readerArticle = ReaderArticle(tab.title, "", emptyList())
+                readerLoading = false
+            }
+        }
+    }
+
     LaunchedEffect(session.noImageMode, native) {
         native?.settings?.let { ws ->
             ws.loadsImagesAutomatically = true
@@ -304,10 +462,14 @@ internal fun IndependentBrowser(
         }
         val target = desktopPreferredUrl(resolved, tab.desktop)
         leaveEditor(); jsDialogs.dismissAll(); customViewState.hide()
-        error = null; tab.restorationError = null; findOpen = false; tab.blockedCount = 0
+        error = null; tab.restorationError = null; findOpen = false; findText = ""; matches = "0 / 0"; tab.blockedCount = 0
+        readerArticle = null
         if (target == "about:blank") {
             tab.readerMode = false
-            readerArticle = null
+            readerLoading = false
+            progress = 100
+        } else {
+            readerLoading = tab.readerMode
         }
         if (native != null && !tab.renderFailed) {
             tab.callbacks.advancePage()
@@ -370,12 +532,23 @@ internal fun IndependentBrowser(
     LaunchedEffect(visible) {
         if (!visible) {
             jsDialogs.dismissAll(); customViewState.hide()
-            menuOpen = false; zoomOpen = false; tabsOpen = false; libraryPane = null
+            menuOpen = false; zoomOpen = false; tabsOpen = false; confirmCloseAllTabs = false
+            libraryPane = null; pendingRemoveBookmark = null
             confirmHistoryClear = false; confirmDataClear = false; pendingExternalOpenUrl = null
             leaveEditor()
         }
     }
-    LaunchedEffect(tab.id, privateMode) { jsDialogs.dismissAll(); customViewState.hide() }
+    LaunchedEffect(tab.id, privateMode) {
+        jsDialogs.dismissAll()
+        customViewState.hide()
+        findOpen = false
+        findText = ""
+        matches = "0 / 0"
+        confirmCloseAllTabs = false
+        pendingRemoveBookmark = null
+        readerArticle = null
+        error = tab.restorationError
+    }
     DisposableEffect(Unit) {
         hostInput(true)
         onDispose {
@@ -385,20 +558,39 @@ internal fun IndependentBrowser(
     }
 
     val back by rememberUpdatedState<() -> Boolean>({
-        when {
-            customViewState.customView != null -> { customViewState.hide(); true }
-            jsDialogs.activeDialog != null -> { jsDialogs.cancel(); true }
-            pendingExternalOpenUrl != null -> { pendingExternalOpenUrl = null; true }
-            confirmDataClear -> { confirmDataClear = false; true }
-            confirmHistoryClear -> { confirmHistoryClear = false; true }
-            menuOpen -> { menuOpen = false; true }
-            zoomOpen -> { zoomOpen = false; true }
-            tabsOpen -> { tabsOpen = false; true }
-            libraryPane != null -> { libraryPane = null; true }
-            tab.readerMode && tab.url != "about:blank" -> { tab.readerMode = false; true }
-            findOpen -> { findOpen = false; native?.clearMatches(); leaveEditor(); true }
-            editingAddress -> { leaveEditor(); true }
-            else -> handleBrowserPageBack(
+        when (
+            resolveBrowserBackAction(
+                hasCustomView = customViewState.customView != null,
+                hasJsDialog = jsDialogs.activeDialog != null,
+                hasPendingExternalOpen = pendingExternalOpenUrl != null,
+                confirmDataClear = confirmDataClear,
+                confirmHistoryClear = confirmHistoryClear,
+                confirmCloseAllTabs = confirmCloseAllTabs,
+                hasPendingRemoveBookmark = pendingRemoveBookmark != null,
+                menuOpen = menuOpen,
+                zoomOpen = zoomOpen,
+                tabsOpen = tabsOpen,
+                hasLibraryPane = libraryPane != null,
+                readerModeActive = tab.readerMode && tab.url != "about:blank",
+                findOpen = findOpen,
+                editingAddress = editingAddress
+            )
+        ) {
+            BrowserBackAction.HIDE_CUSTOM_VIEW -> { customViewState.hide(); true }
+            BrowserBackAction.CANCEL_JS_DIALOG -> { jsDialogs.cancel(); true }
+            BrowserBackAction.DISMISS_EXTERNAL_OPEN_CONFIRM -> { pendingExternalOpenUrl = null; true }
+            BrowserBackAction.DISMISS_DATA_CLEAR_CONFIRM -> { confirmDataClear = false; true }
+            BrowserBackAction.DISMISS_HISTORY_CLEAR_CONFIRM -> { confirmHistoryClear = false; true }
+            BrowserBackAction.DISMISS_CLOSE_ALL_TABS_CONFIRM -> { confirmCloseAllTabs = false; true }
+            BrowserBackAction.DISMISS_REMOVE_BOOKMARK_CONFIRM -> { pendingRemoveBookmark = null; true }
+            BrowserBackAction.DISMISS_MENU -> { menuOpen = false; true }
+            BrowserBackAction.DISMISS_ZOOM -> { zoomOpen = false; true }
+            BrowserBackAction.DISMISS_TABS -> { tabsOpen = false; true }
+            BrowserBackAction.DISMISS_LIBRARY -> { libraryPane = null; true }
+            BrowserBackAction.EXIT_READER_MODE -> { tab.readerMode = false; true }
+            BrowserBackAction.CLOSE_FIND -> { findOpen = false; native?.clearMatches(); leaveEditor(); true }
+            BrowserBackAction.LEAVE_ADDRESS_EDITOR -> { leaveEditor(); true }
+            BrowserBackAction.WEB_BACK_OR_HOME -> handleBrowserPageBack(
                 tab.url,
                 { native?.canGoBack() == true },
                 { native?.goBack() },
@@ -429,12 +621,9 @@ internal fun IndependentBrowser(
                 onRequestHostInput = { hostInput(true) },
                 onNavigate = { target, engine -> navigate(target, engine) },
                 onToggleNightMode = { toggleNightModeWithFeedback() },
-                onStopLoading = { leaveEditor(); error = null; native?.stopLoading(); progress = 100 },
-                onReload = { leaveEditor(); error = null; native?.reload() },
-                onSelectEngine = { engine ->
-                    session.searchEngine = engine
-                    if (address.isNotBlank()) navigate(address, engine)
-                }
+                onStopLoading = { leaveEditor(); error = null; native?.stopLoading(); progress = 100; readerLoading = false },
+                onReload = { leaveEditor(); error = null; readerArticle = null; native?.reload() },
+                onSelectEngine = { engine -> session.searchEngine = engine }
             )
         }
     }
@@ -472,6 +661,7 @@ internal fun IndependentBrowser(
                 privateTab = BrowserTab()
                 editingAddress = false
                 address = session.active.url.takeUnless { it == "about:blank" }.orEmpty()
+                resetTransientChrome(session.active.restorationError)
             }
         )
     }
@@ -677,12 +867,20 @@ internal fun IndependentBrowser(
                     onForcePageZoomChange = { checked -> tab.forcePageZoom = checked; zoom() }
                 )
             }
-            if (tabsOpen) BrowserTabsSheet(session = session, onDismiss = { tabsOpen = false })
+            if (tabsOpen) BrowserTabsSheet(
+                session = session,
+                confirmCloseAll = confirmCloseAllTabs,
+                onConfirmCloseAllChange = { confirmCloseAllTabs = it },
+                onDismiss = { confirmCloseAllTabs = false; tabsOpen = false }
+            )
             libraryPane?.let { pane ->
                 BrowserLibrarySheet(
                     pane = pane, entries = if (pane == "书签") library.bookmarks else library.history,
-                    onDismiss = { libraryPane = null }, onRequestHistoryClear = { confirmHistoryClear = true },
-                    onOpenUrl = { url -> libraryPane = null; navigate(url) },
+                    pendingRemoveBookmark = pendingRemoveBookmark,
+                    onPendingRemoveBookmarkChange = { pendingRemoveBookmark = it },
+                    onDismiss = { pendingRemoveBookmark = null; libraryPane = null },
+                    onRequestHistoryClear = { confirmHistoryClear = true },
+                    onOpenUrl = { url -> pendingRemoveBookmark = null; libraryPane = null; navigate(url) },
                     onRemoveBookmark = { url -> library.removeBookmark(url) }
                 )
             }

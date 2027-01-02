@@ -10,6 +10,7 @@ import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
@@ -35,6 +36,7 @@ internal object SelfAgentSessionPersistQueue {
     private val persistMutex = Mutex()
     private val seqLock = Any()
     private val seqGen = AtomicLong(0L)
+    private var latestActiveSessionTicket = 0L
     private val latestTicketBySession = HashMap<String, Long>()
     private val tombstonedSessions = LinkedHashSet<String>()
     private val backgroundNoticeIdsBySession = HashMap<String, MutableSet<Long>>()
@@ -44,6 +46,51 @@ internal object SelfAgentSessionPersistQueue {
         val next = seqGen.incrementAndGet()
         latestTicketBySession[sessionId] = next
         next
+    }
+
+    fun nextActiveSessionTicket(): Long = synchronized(seqLock) {
+        val next = seqGen.incrementAndGet()
+        latestActiveSessionTicket = next
+        next
+    }
+
+    suspend fun persistActiveSessionIdOrdered(
+        context: Context,
+        sessionId: String,
+        ticket: Long,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ): Boolean = withContext(ioDispatcher) {
+        val appCtx = context.applicationContext ?: context
+        persistMutex.withLock {
+            val isLatest = synchronized(seqLock) { latestActiveSessionTicket == ticket }
+            if (!isLatest) return@withLock true
+            SelfAgentSessionStore.setActiveSessionId(appCtx, sessionId)
+        }
+    }
+
+    fun enqueueActiveSessionId(
+        context: Context,
+        sessionId: String,
+        ticket: Long,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ) {
+        val appCtx = context.applicationContext ?: context
+        persistScope.launch(ioDispatcher) {
+            runCatchingCancellable {
+                persistActiveSessionIdOrdered(appCtx, sessionId, ticket, ioDispatcher)
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AGENT_ACTIVE_ID_PERSIST_FAIL",
+                    "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                )
+            }
+        }
+    }
+
+    internal suspend fun awaitPendingEnqueuesForTest() {
+        persistScope.coroutineContext[Job]?.children?.toList()?.forEach { it.join() }
+        persistMutex.withLock { }
     }
 
     fun invalidateSession(sessionId: String) {
@@ -187,6 +234,35 @@ internal object SelfAgentSessionPersistQueue {
         return if (extra.isEmpty()) base else base + extra
     }
 
+    suspend fun persistPrivacyPrefsOrdered(
+        context: Context,
+        next: com.example.globalminusone.data.agent.AgentPrivacySettings,
+        ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+    ): Boolean = withContext(ioDispatcher) {
+        val appCtx = context.applicationContext ?: context
+        persistMutex.withLock {
+            saveAgentPrivacyPrefs(appCtx, next)
+        }
+    }
+
+    fun enqueuePrivacyPrefsSave(
+        context: Context,
+        next: com.example.globalminusone.data.agent.AgentPrivacySettings,
+        onCompleted: ((Boolean) -> Unit)? = null
+    ) {
+        val appCtx = context.applicationContext ?: context
+        persistScope.launch {
+            val saved = runCatchingCancellable { persistPrivacyPrefsOrdered(appCtx, next) }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AGENT_PRIVACY_PREFS_SAVE_FAIL",
+                    "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                )
+            }.getOrDefault(false)
+            onCompleted?.invoke(saved)
+        }
+    }
+
     fun enqueuePrivacyRevocation(
         context: Context,
         activeSessionId: String,
@@ -195,9 +271,17 @@ internal object SelfAgentSessionPersistQueue {
         sessionsFlow: MutableStateFlow<List<AgentSessionSummary>>,
         nowMs: Long = System.currentTimeMillis()
     ) {
-        val appCtx = context.applicationContext
+        val appCtx = context.applicationContext ?: context
         persistScope.launch {
-            recordPrivacyRevocationOrdered(appCtx, activeSessionId, activeLastMessageId, pending, sessionsFlow, nowMs)
+            runCatchingCancellable {
+                recordPrivacyRevocationOrdered(appCtx, activeSessionId, activeLastMessageId, pending, sessionsFlow, nowMs)
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AGENT_PRIVACY_REVOKE_PERSIST_FAIL",
+                    "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                )
+            }
         }
     }
 
@@ -209,7 +293,7 @@ internal object SelfAgentSessionPersistQueue {
         sessionsFlow: MutableStateFlow<List<AgentSessionSummary>>,
         nowMs: Long = System.currentTimeMillis()
     ): Long {
-        val appCtx = context.applicationContext
+        val appCtx = context.applicationContext ?: context
         return persistMutex.withLock {
             if (pending != null) {
                 persistUnderMutex(
@@ -223,17 +307,9 @@ internal object SelfAgentSessionPersistQueue {
                 )
             }
             val tombstoned = synchronized(seqLock) { tombstonedSessions.toSet() }
-            val revokedAt = runCatchingCancellable {
-                SelfAgentSessionStore.recordPrivacyRevocation(
-                    appCtx, activeSessionId, activeLastMessageId, nowMs, excludeSessionIds = tombstoned
-                )
-            }.onFailure { err ->
-                AppRuntimeLogStore.warn(
-                    RuntimeLogCategory.AI_AGENT,
-                    "AGENT_PRIVACY_REVOKE_PERSIST_FAIL",
-                    "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
-                )
-            }.getOrDefault(nowMs.coerceAtLeast(1L))
+            val revokedAt = SelfAgentSessionStore.recordPrivacyRevocation(
+                appCtx, activeSessionId, activeLastMessageId, nowMs, excludeSessionIds = tombstoned
+            )
             val refreshed = runCatchingCancellable { SelfAgentSessionStore.loadState(appCtx).second }
                 .onFailure { err ->
                     AppRuntimeLogStore.warn(

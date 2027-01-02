@@ -165,8 +165,8 @@ ball	alpha	悬浮球默认透明度	未隐退时悬浮球不透明度	F	0.15	1
 ball	breatheMode	呼吸动画模式	启用呼吸灯/透明度脉冲效果	B						
 ball	autoFadeSeconds	自动隐退时间(秒)	0=永不隐退，>0为空闲秒数	I	0	30				
 ball	mouseMode	无障碍模拟鼠标	拖控屏幕虚拟光标点击/滑动	B				无障碍		
-ball	posXPercent	悬浮球水平位置比	屏幕宽度百分比坐标	F	0.02	0.98				
-ball	posYPercent	悬浮球垂直位置比	屏幕高度百分比坐标	F	0.02	0.98				
+ball	posXPercent	悬浮球水平位置比	屏幕宽度百分比坐标	F	0.0	1.0				
+ball	posYPercent	悬浮球垂直位置比	屏幕高度百分比坐标	F	0.0	1.0				
 ball	singleTapAction	悬浮球单击动作	悬浮球单击执行动作	E			GA			
 ball	doubleTapAction	悬浮球双击动作	悬浮球双击执行动作	E			GA			
 ball	longPressAction	悬浮球长按动作	悬浮球长按执行动作	E			GA			

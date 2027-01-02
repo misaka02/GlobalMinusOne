@@ -15,8 +15,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.ui.AppIcons as Icons
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -103,6 +106,8 @@ fun PhotoCubeCard(
         }
     }
     var menuOpen by remember { mutableStateOf(false) }
+    var cardAnchorBounds by remember(item.id) { mutableStateOf<Rect?>(null) }
+    var menuButtonBounds by remember(item.id) { mutableStateOf<Rect?>(null) }
     val panelOpen = LocalPanelOpen.current
     LaunchedEffect(panelOpen, effectiveEditMode) {
         if (!panelOpen || effectiveEditMode) menuOpen = false
@@ -136,9 +141,10 @@ fun PhotoCubeCard(
                 )
             )
         ),
-        onDismiss = { menuOpen = false }
+        onDismiss = { menuOpen = false },
+        anchorBoundsInRoot = menuButtonBounds ?: cardAnchorBounds
     )
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().onGloballyPositioned { if (it.isAttached) cardAnchorBounds = it.boundsInRoot() }) {
         Box(Modifier.fillMaxSize().clickable(enabled = !effectiveEditMode) {
             if (uris.isEmpty() || failed.size == uris.size) onChoose()
             else if (uris.size > 1) index = nextPhotoCubeIndex(index, uris.size)
@@ -152,6 +158,7 @@ fun PhotoCubeCard(
                 .align(Alignment.TopEnd)
                 .padding(6.dp)
                 .size(28.dp)
+                .onGloballyPositioned { if (it.isAttached) menuButtonBounds = it.boundsInRoot() }
                 .clip(CircleShape)
                 .background(Color.Black.copy(alpha = 0.38f))
                 .clickable(enabled = !effectiveEditMode) { menuOpen = true },

@@ -33,11 +33,12 @@ import com.example.globalminusone.ui.collectStateSlice
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.globalminusone.ui.shared.GmoConfirmSpec
+import com.example.globalminusone.ui.shared.WorkspaceConfirmDialog
 import com.example.globalminusone.ui.shared.WorkspaceDialogFrame
 
 private class WebDavUiController(
@@ -93,9 +94,15 @@ private class WebDavUiController(
         res.onSuccess { outcome ->
             reload()
             when (outcome) {
-                is WebDavUploadOutcome.Success -> message = "已加密上传至 WebDAV：${outcome.summary}"
+                is WebDavUploadOutcome.Success -> {
+                    conflictState = null
+                    message = "已加密上传至 WebDAV：${outcome.summary}"
+                }
                 is WebDavUploadOutcome.Conflict -> conflictState = outcome
-                is WebDavUploadOutcome.StaleConfig -> message = outcome.reason
+                is WebDavUploadOutcome.StaleConfig -> {
+                    conflictState = null
+                    message = outcome.reason
+                }
             }
         }.onFailure { message = it.message ?: "WebDAV 上传失败" }
     }
@@ -105,7 +112,10 @@ private class WebDavUiController(
         launchBusy {
             WebDavSyncClient.downloadAndPreviewSnapshot(
                 context, repository, snap.config, targetPath, expectedGeneration = snap.generation
-            ).onSuccess { pendingPreview = it }.onFailure { message = it.message ?: "WebDAV 拉取失败" }
+            ).onSuccess {
+                conflictState = null
+                pendingPreview = it
+            }.onFailure { message = it.message ?: "WebDAV 拉取失败" }
         }
     }
 
@@ -118,8 +128,8 @@ private class WebDavUiController(
     }
 
     fun forceUploadConflict(confirmed: WebDavUploadOutcome.Conflict) {
-        conflictState = null
         if (!conflictMatchesLiveConfig(confirmed, versionedConfig)) {
+            conflictState = null
             message = "WebDAV 配置已变更，旧冲突确认已失效，请重新上传检查。"
         } else {
             val strong = isStrongWebDavEtag(confirmed.remoteEtag)
@@ -136,8 +146,8 @@ private class WebDavUiController(
     }
 
     fun saveConflictCopy(confirmed: WebDavUploadOutcome.Conflict) {
-        conflictState = null
         if (!conflictMatchesLiveConfig(confirmed, versionedConfig)) {
+            conflictState = null
             message = "WebDAV 配置已变更，旧冲突确认已失效。"
         } else {
             val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(Date())
@@ -219,7 +229,6 @@ private suspend fun executeWebDavRestore(
     onFailure = { err -> err.message ?: "恢复失败" }
 )
 
-@NonRestartableComposable
 @Composable
 private fun WebDavSyncDialogs(
     repository: MinusOneRepository,
@@ -235,37 +244,7 @@ private fun WebDavSyncDialogs(
             onSaveError = { ctrl.message = "WebDAV 配置写入失败，请检查存储空间或系统密钥库状态" }
         )
     }
-    ctrl.conflictState?.let { conflict ->
-        val strongEtag = isStrongWebDavEtag(conflict.remoteEtag)
-        val closeConflict = { if (!ctrl.busy) ctrl.conflictState = null }
-        WorkspaceDialogFrame(
-            title = "检测到远端快照有更新",
-            subtitle = "标识：${conflict.remoteValidator}",
-            onDismiss = closeConflict,
-            dismissOnClickOutside = !ctrl.busy,
-            scrollableContent = true,
-            dismissButton = { SyncActionButton("取消", closeConflict, enabled = !ctrl.busy, style = SYNC_BTN_TEXT) },
-            confirmButton = {
-                SyncActionButton(
-                    "先拉取预览", { ctrl.conflictState = null; ctrl.download(config.remotePath) },
-                    enabled = restoreAllowed && !ctrl.busy, style = SYNC_BTN_TEXT
-                )
-                if (!strongEtag) {
-                    SyncActionButton("存独立副本", { ctrl.saveConflictCopy(conflict) }, enabled = !ctrl.busy)
-                }
-                SyncActionButton(
-                    if (strongEtag) "覆盖该版本" else "复核后覆盖",
-                    { ctrl.forceUploadConflict(conflict) }, enabled = !ctrl.busy, style = SYNC_BTN_FILLED
-                )
-            }
-        ) {
-            Text(
-                if (strongEtag) "远端备份与上次同步不一致，提交时将携带 ETag 条件校验；若期间他端再次更新将自动中止。"
-                else "当前服务端未提供强 ETag，建议先拉取预览或存为独立副本；若选择复核后覆盖，提交前将再次检查远端状态。",
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
-    }
+    WebDavConflictDialogHost(ctrl = ctrl, remotePath = config.remotePath, restoreAllowed = restoreAllowed)
     CloudRestoreAndAlertDialogs(
         dialogTitle = "WebDAV 同步",
         repository = repository,
@@ -276,6 +255,86 @@ private fun WebDavSyncDialogs(
         onDismissPreview = { if (!ctrl.busy) ctrl.pendingPreview = null },
         onConfirmRestore = ctrl::restore,
         onDismissMessage = { ctrl.message = null }
+    )
+}
+
+@Composable
+private fun WebDavConflictDialogHost(
+    ctrl: WebDavUiController,
+    remotePath: String,
+    restoreAllowed: Boolean
+) {
+    var pendingForceOverwriteConflict by remember { mutableStateOf<WebDavUploadOutcome.Conflict?>(null) }
+    ctrl.conflictState?.let { conflict ->
+        val strongEtag = isStrongWebDavEtag(conflict.remoteEtag)
+        val closeConflict = {
+            if (!ctrl.busy) {
+                pendingForceOverwriteConflict = null
+                ctrl.conflictState = null
+            }
+        }
+        WorkspaceDialogFrame(
+            title = "检测到远端快照有更新",
+            subtitle = "标识：${conflict.remoteValidator}",
+            onDismiss = closeConflict,
+            dismissOnClickOutside = !ctrl.busy,
+            scrollableContent = true,
+            dismissButton = { SyncActionButton("取消", closeConflict, enabled = !ctrl.busy, style = SYNC_BTN_TEXT) },
+            confirmButton = {
+                SyncActionButton(
+                    "先拉取预览", { ctrl.download(remotePath) },
+                    enabled = restoreAllowed && !ctrl.busy, style = SYNC_BTN_TEXT
+                )
+                if (!strongEtag) {
+                    SyncActionButton("存独立副本", { ctrl.saveConflictCopy(conflict) }, enabled = !ctrl.busy)
+                }
+                SyncActionButton(
+                    if (strongEtag) "覆盖该版本" else "复核后覆盖",
+                    { pendingForceOverwriteConflict = conflict }, enabled = !ctrl.busy, style = SYNC_BTN_FILLED
+                )
+            }
+        ) {
+            Text(
+                if (strongEtag) "远端备份与上次同步不一致，提交时将携带 ETag 条件校验；若期间他端再次更新将自动中止。"
+                else "当前服务端未提供强 ETag，建议先拉取预览或存为独立副本；若选择复核后覆盖，提交前将再次检查远端状态。",
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+    }
+    WebDavForceOverwriteConfirmDialog(
+        conflict = pendingForceOverwriteConflict,
+        busy = ctrl.busy,
+        onConfirm = { target ->
+            pendingForceOverwriteConflict = null
+            ctrl.forceUploadConflict(target)
+        },
+        onDismiss = { if (!ctrl.busy) pendingForceOverwriteConflict = null }
+    )
+}
+
+@Composable
+private fun WebDavForceOverwriteConfirmDialog(
+    conflict: WebDavUploadOutcome.Conflict?,
+    busy: Boolean,
+    onConfirm: (WebDavUploadOutcome.Conflict) -> Unit,
+    onDismiss: () -> Unit
+) {
+    conflict ?: return
+    val strongEtag = isStrongWebDavEtag(conflict.remoteEtag)
+    WorkspaceConfirmDialog(
+        spec = GmoConfirmSpec(
+            title = "确认强制覆盖 WebDAV 远端快照？",
+            message = if (strongEtag) {
+                "覆盖该版本将用当前本机配置替换远端快照（标识：${conflict.remoteValidator}），他端未拉取的修改可能会被覆盖。确定继续吗？"
+            } else {
+                "当前服务端未提供强 ETag，强制覆盖存在并发覆盖他端最新快照的风险（建议先拉取预览或存独立副本）。确定继续覆盖吗？"
+            },
+            confirmLabel = "确认覆盖",
+            destructive = true,
+            onConfirm = { onConfirm(conflict) }
+        ),
+        busy = busy,
+        onDismiss = onDismiss
     )
 }
 

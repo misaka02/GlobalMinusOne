@@ -403,6 +403,113 @@ private fun SubPanelTemplateRow(
     }
 }
 
+private fun rollbackOrphanSubPanel(
+    repository: MinusOneRepository,
+    created: SubPanelConfig,
+    reason: String,
+    onRollbackFailed: ((SubPanelConfig) -> Unit)?
+) {
+    val rolledBack = runCatching { repository.deleteSubPanel(created.id) }.getOrDefault(false)
+    if (!rolledBack) {
+        com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
+            com.example.globalminusone.data.diagnostics.RuntimeLogCategory.STORAGE,
+            "SUB_PANEL_ROLLBACK_DELETE_FAIL",
+            "Failed to remove orphan sub-panel ${created.id} after $reason"
+        )
+        onRollbackFailed?.invoke(created)
+    }
+}
+
+internal fun linkCreatedSubPanelWithRollback(
+    repository: MinusOneRepository,
+    draft: ComponentEditDraft,
+    created: SubPanelConfig,
+    syncLive: () -> Boolean,
+    onRollbackFailed: ((SubPanelConfig) -> Unit)? = null
+): Boolean {
+    val prevSubId = draft.subPanelId
+    val prevTitle = draft.titleText
+    var linked = false
+    try {
+        draft.subPanelId = created.id
+        if (draft.titleText == "子面板" || draft.titleText.isBlank()) draft.titleText = created.name
+        linked = syncLive()
+        return linked
+    } finally {
+        if (!linked) {
+            draft.subPanelId = prevSubId
+            draft.titleText = prevTitle
+            rollbackOrphanSubPanel(repository, created, "link failure", onRollbackFailed)
+        }
+    }
+}
+
+/**
+ * Shared mutex for [SubPanelEntryLinkSection] combining [SubPanelTemplateSelectionGate]
+ * (single creation per edit session across blank & library creation so rapid or cross-button
+ * taps never leave orphan sub-panels) with in-flight/picker exclusion against existing chips.
+ */
+internal class SubPanelEntryLinkGate {
+    private val creationGate = SubPanelTemplateSelectionGate()
+    var inFlight by mutableStateOf(false)
+        private set
+    var libraryPickerOpen by mutableStateOf(false)
+        private set
+    var creationLocked by mutableStateOf(false)
+        private set
+
+    val canSelectExisting: Boolean
+        get() = !inFlight && !libraryPickerOpen
+
+    val canCreateSubPanel: Boolean
+        get() = !inFlight && !libraryPickerOpen && !creationLocked
+
+    fun tryOpenLibraryPicker(): Boolean {
+        if (!canCreateSubPanel) return false
+        libraryPickerOpen = true
+        return true
+    }
+
+    fun dismissLibraryPicker() {
+        if (!inFlight) libraryPickerOpen = false
+    }
+
+    fun runCreateBlank(action: () -> Boolean): Boolean {
+        if (!canCreateSubPanel) return false
+        inFlight = true
+        return try {
+            creationGate.runGuarded(action)
+        } finally {
+            creationLocked = creationGate.isLocked
+            inFlight = false
+        }
+    }
+
+    fun runCreateFromLibrary(action: () -> Boolean): Boolean {
+        if (inFlight || !libraryPickerOpen || creationLocked) return false
+        inFlight = true
+        var succeeded = false
+        return try {
+            succeeded = creationGate.runGuarded(action)
+            succeeded
+        } finally {
+            creationLocked = creationGate.isLocked
+            if (succeeded) libraryPickerOpen = false
+            inFlight = false
+        }
+    }
+
+    fun runSelectExisting(action: () -> Boolean): Boolean {
+        if (!canSelectExisting) return false
+        inFlight = true
+        return try {
+            action()
+        } finally {
+            inFlight = false
+        }
+    }
+}
+
 @Composable
 internal fun SubPanelEntryLinkSection(
     draft: ComponentEditDraft,
@@ -413,33 +520,26 @@ internal fun SubPanelEntryLinkSection(
     val colors = GmoTheme.colors
     val (subPanels, librarySize) = repository.collectStateSlice { it.subPanels to it.subPanelLibrary.size }.value
     val currentSub = subPanels.firstOrNull { it.id == draft.subPanelId }
-    var showLibraryPicker by remember { mutableStateOf(false) }
+    val linkGate = remember(draft) { SubPanelEntryLinkGate() }
 
     fun linkCreatedSubPanel(created: SubPanelConfig, successToast: String? = null): Boolean {
-        val prevSubId = draft.subPanelId
-        val prevTitle = draft.titleText
-        draft.subPanelId = created.id
-        if (draft.titleText == "子面板" || draft.titleText.isBlank()) draft.titleText = created.name
-        if (syncLive()) {
+        val linked = linkCreatedSubPanelWithRollback(
+            repository = repository,
+            draft = draft,
+            created = created,
+            syncLive = syncLive,
+            onRollbackFailed = { orphan ->
+                Toast.makeText(
+                    context,
+                    "关联失败，且新建子面板「${orphan.name}」未能自动清理，请手动检查",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        )
+        if (linked) {
             successToast?.let { Toast.makeText(context, it, Toast.LENGTH_SHORT).show() }
-            return true
         }
-        // Roll back newly created sub-panel if persisting the link onto the component failed.
-        draft.subPanelId = prevSubId
-        draft.titleText = prevTitle
-        if (!repository.deleteSubPanel(created.id)) {
-            com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
-                com.example.globalminusone.data.diagnostics.RuntimeLogCategory.STORAGE,
-                "SUB_PANEL_ROLLBACK_DELETE_FAIL",
-                "Failed to remove orphan sub-panel ${created.id} after link failure"
-            )
-            Toast.makeText(
-                context,
-                "关联失败，且新建子面板「${created.name}」未能自动清理，请手动检查",
-                Toast.LENGTH_LONG
-            ).show()
-        }
-        return false
+        return linked
     }
 
     val statusSubtitle = currentSub?.let {
@@ -464,14 +564,22 @@ internal fun SubPanelEntryLinkSection(
                             .clip(shape)
                             .background(if (selected) colors.accentSoft else colors.surfaceWell)
                             .then(ringMod)
-                            .clickable {
-                                val prevSubId = draft.subPanelId
-                                val prevTitle = draft.titleText
-                                draft.subPanelId = sp.id
-                                if (draft.titleText == "子面板" || draft.titleText.isBlank()) draft.titleText = sp.name
-                                if (!syncLive()) {
-                                    draft.subPanelId = prevSubId
-                                    draft.titleText = prevTitle
+                            .clickable(enabled = linkGate.canSelectExisting) {
+                                linkGate.runSelectExisting {
+                                    val prevSubId = draft.subPanelId
+                                    val prevTitle = draft.titleText
+                                    var synced = false
+                                    try {
+                                        draft.subPanelId = sp.id
+                                        if (draft.titleText == "子面板" || draft.titleText.isBlank()) draft.titleText = sp.name
+                                        synced = syncLive()
+                                        synced
+                                    } finally {
+                                        if (!synced) {
+                                            draft.subPanelId = prevSubId
+                                            draft.titleText = prevTitle
+                                        }
+                                    }
                                 }
                             }
                             .padding(horizontal = 10.dp, vertical = 6.dp),
@@ -485,55 +593,69 @@ internal fun SubPanelEntryLinkSection(
                         )
                     }
                 }
+                val createEnabled = linkGate.canCreateSubPanel
                 Box(
                     modifier = Modifier
                         .heightIn(min = 32.dp)
                         .clip(RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp))
-                        .background(colors.accentSoft)
-                        .clickable {
-                            val created = repository.createSubPanel("子面板")
-                            if (created != null) {
-                                linkCreatedSubPanel(created)
-                            } else {
-                                Toast.makeText(context, "编辑未解锁或已达子面板上限", Toast.LENGTH_SHORT).show()
+                        .background(if (createEnabled) colors.accentSoft else colors.surfaceWell)
+                        .clickable(enabled = createEnabled) {
+                            linkGate.runCreateBlank {
+                                val created = repository.createSubPanel("子面板")
+                                if (created != null) {
+                                    linkCreatedSubPanel(created)
+                                } else {
+                                    Toast.makeText(context, "编辑未解锁或已达子面板上限", Toast.LENGTH_SHORT).show()
+                                    false
+                                }
                             }
                         }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("＋新建空白", fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = colors.accentText)
+                    Text(
+                        text = if (linkGate.creationLocked) "已新建关联" else "＋新建空白",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (createEnabled) colors.accentText else colors.textMuted
+                    )
                 }
                 Box(
                     modifier = Modifier
                         .heightIn(min = 32.dp)
                         .clip(RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp))
-                        .background(colors.surfaceControl)
-                        .clickable { showLibraryPicker = true }
+                        .background(if (createEnabled) colors.surfaceControl else colors.surfaceWell)
+                        .clickable(enabled = createEnabled) { linkGate.tryOpenLibraryPicker() }
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text("从仓库选择 ($librarySize)", fontSize = 11.5.sp, fontWeight = FontWeight.Medium, color = colors.textPrimary)
+                    Text(
+                        text = "从仓库选择 ($librarySize)",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = if (createEnabled) colors.textPrimary else colors.textMuted
+                    )
                 }
             }
         }
     }
 
-    if (showLibraryPicker) {
+    if (linkGate.libraryPickerOpen) {
         SubPanelLibraryModal(
             repository = repository,
             pickerMode = true,
             onSelectTemplate = { tpl ->
-                val created = repository.createSubPanelFromLibrary(tpl.id)
-                if (created != null) {
-                    val linked = linkCreatedSubPanel(created, "已从仓库创建并关联「${created.name}」")
-                    if (linked) showLibraryPicker = false
-                    linked
-                } else {
-                    Toast.makeText(context, "创建失败，请检查锁定状态或数量上限", Toast.LENGTH_SHORT).show()
-                    false
+                linkGate.runCreateFromLibrary {
+                    val created = repository.createSubPanelFromLibrary(tpl.id)
+                    if (created != null) {
+                        linkCreatedSubPanel(created, "已从仓库创建并关联「${created.name}」")
+                    } else {
+                        Toast.makeText(context, "创建失败，请检查锁定状态或数量上限", Toast.LENGTH_SHORT).show()
+                        false
+                    }
                 }
             },
-            onDismiss = { showLibraryPicker = false }
+            onDismiss = { linkGate.dismissLibraryPicker() }
         )
     }
 }
@@ -553,19 +675,15 @@ internal fun createSubPanelAndPlaceEntry(
         w = ComponentType.SUB_PANEL_ENTRY.defaultW,
         h = ComponentType.SUB_PANEL_ENTRY.defaultH
     )
-    if (!onAddEntry(entry, successMessage(created))) {
-        val rolledBack = repository.deleteSubPanel(created.id)
-        if (!rolledBack) {
-            com.example.globalminusone.data.diagnostics.AppRuntimeLogStore.warn(
-                com.example.globalminusone.data.diagnostics.RuntimeLogCategory.STORAGE,
-                "SUB_PANEL_ROLLBACK_DELETE_FAIL",
-                "Failed to remove orphan sub-panel ${created.id} after entry placement failure"
-            )
-            onRollbackFailed?.invoke(created)
+    var placed = false
+    try {
+        placed = onAddEntry(entry, successMessage(created))
+        return placed
+    } finally {
+        if (!placed) {
+            rollbackOrphanSubPanel(repository, created, "entry placement failure", onRollbackFailed)
         }
-        return false
     }
-    return true
 }
 
 @Composable
@@ -579,6 +697,17 @@ internal fun SubPanelAddEntrySubPage(
         Triple(it.pages, it.subPanels, it.subPanelLibrary)
     }.value
     var showManageLibrary by remember { mutableStateOf(false) }
+    val actionGate = remember { SubPanelTemplateSelectionGate() }
+    var actionLocked by remember { mutableStateOf(false) }
+
+    fun runGuardedEntryAction(action: () -> Boolean): Boolean {
+        actionLocked = true
+        return try {
+            actionGate.runGuarded(action)
+        } finally {
+            actionLocked = actionGate.isLocked
+        }
+    }
 
     val notifyRollbackFailed: (SubPanelConfig) -> Unit = { orphan ->
         Toast.makeText(
@@ -589,30 +718,35 @@ internal fun SubPanelAddEntrySubPage(
     }
 
     fun createBlank() {
-        var createdSub: SubPanelConfig? = null
-        val ok = createSubPanelAndPlaceEntry(
-            repository = repository,
-            create = { repository.createSubPanel("子面板").also { createdSub = it } },
-            successMessage = { "已新建并添加子面板「${it.name}」" },
-            onAddEntry = onAddEntry,
-            onRollbackFailed = notifyRollbackFailed
-        )
-        if (!ok && createdSub == null) {
-            Toast.makeText(context, "编辑未解锁或已达子面板上限", Toast.LENGTH_SHORT).show()
+        runGuardedEntryAction {
+            var createdSub: SubPanelConfig? = null
+            val ok = createSubPanelAndPlaceEntry(
+                repository = repository,
+                create = { repository.createSubPanel("子面板").also { createdSub = it } },
+                successMessage = { "已新建并添加子面板「${it.name}」" },
+                onAddEntry = onAddEntry,
+                onRollbackFailed = notifyRollbackFailed
+            )
+            if (!ok && createdSub == null) {
+                Toast.makeText(context, "编辑未解锁或已达子面板上限", Toast.LENGTH_SHORT).show()
+            }
+            ok
         }
     }
 
     fun linkExisting(sp: SubPanelConfig) {
-        onAddEntry(
-            ComponentItem(
-                type = ComponentType.SUB_PANEL_ENTRY,
-                title = sp.name,
-                subPanelId = sp.id,
-                w = ComponentType.SUB_PANEL_ENTRY.defaultW,
-                h = ComponentType.SUB_PANEL_ENTRY.defaultH
-            ),
-            "已添加入口「${sp.name}」"
-        )
+        runGuardedEntryAction {
+            onAddEntry(
+                ComponentItem(
+                    type = ComponentType.SUB_PANEL_ENTRY,
+                    title = sp.name,
+                    subPanelId = sp.id,
+                    w = ComponentType.SUB_PANEL_ENTRY.defaultW,
+                    h = ComponentType.SUB_PANEL_ENTRY.defaultH
+                ),
+                "已添加入口「${sp.name}」"
+            )
+        }
     }
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -624,7 +758,7 @@ internal fun SubPanelAddEntrySubPage(
                     .heightIn(min = 42.dp)
                     .clip(RoundedCornerShape(GmoMetricsDp.CTA_RADIUS.dp))
                     .background(colors.ctaPrimaryBg)
-                    .clickable(onClick = ::createBlank)
+                    .clickable(enabled = !actionLocked, onClick = ::createBlank)
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 Text("＋ 新建空白子面板并添加入口", style = GmoTypography.ctaLabel, color = colors.ctaPrimaryFg)
@@ -640,7 +774,7 @@ internal fun SubPanelAddEntrySubPage(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(GmoMetricsDp.PILL_RADIUS.dp))
                                 .background(colors.accentSoft)
-                                .clickable { showManageLibrary = true }
+                                .clickable(enabled = !actionLocked) { showManageLibrary = true }
                                 .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
                             Text("管理仓库", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = colors.accentText)
@@ -665,18 +799,22 @@ internal fun SubPanelAddEntrySubPage(
                     title = tpl.name,
                     subtitle = "${tpl.pages.size} 页 · ${tpl.cardCount()} 个组件",
                     actionLabel = "选用创建",
+                    enabled = !actionLocked,
                     colors = colors
                 ) {
-                    var createdSub: SubPanelConfig? = null
-                    val ok = createSubPanelAndPlaceEntry(
-                        repository = repository,
-                        create = { repository.createSubPanelFromLibrary(tpl.id).also { createdSub = it } },
-                        successMessage = { "已从仓库添加子面板「${it.name}」" },
-                        onAddEntry = onAddEntry,
-                        onRollbackFailed = notifyRollbackFailed
-                    )
-                    if (!ok && createdSub == null) {
-                        Toast.makeText(context, "创建失败，请检查锁定状态或数量上限", Toast.LENGTH_SHORT).show()
+                    runGuardedEntryAction {
+                        var createdSub: SubPanelConfig? = null
+                        val ok = createSubPanelAndPlaceEntry(
+                            repository = repository,
+                            create = { repository.createSubPanelFromLibrary(tpl.id).also { createdSub = it } },
+                            successMessage = { "已从仓库添加子面板「${it.name}」" },
+                            onAddEntry = onAddEntry,
+                            onRollbackFailed = notifyRollbackFailed
+                        )
+                        if (!ok && createdSub == null) {
+                            Toast.makeText(context, "创建失败，请检查锁定状态或数量上限", Toast.LENGTH_SHORT).show()
+                        }
+                        ok
                     }
                 }
             }
@@ -694,6 +832,7 @@ internal fun SubPanelAddEntrySubPage(
                     title = sp.name,
                     subtitle = "已有子面板 · $pageCount 页",
                     actionLabel = "直接连接",
+                    enabled = !actionLocked,
                     colors = colors
                 ) { linkExisting(sp) }
             }
@@ -714,13 +853,14 @@ private fun SubPanelEntryActionRow(
     title: String,
     subtitle: String,
     actionLabel: String,
+    enabled: Boolean = true,
     colors: GmoColors,
     onClick: () -> Unit
 ) {
     GmoSectionCard(
         modifier = Modifier
             .clip(RoundedCornerShape(GmoMetricsDp.CARD_RADIUS.dp))
-            .clickable(onClick = onClick),
+            .clickable(enabled = enabled, onClick = onClick),
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
         colors = colors
     ) {

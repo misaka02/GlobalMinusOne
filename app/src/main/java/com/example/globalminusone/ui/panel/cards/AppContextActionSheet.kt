@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -43,24 +45,27 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.ContainerLayoutType
 import com.example.globalminusone.data.PageLayoutType
-import com.example.globalminusone.data.TriggerSide
 import com.example.globalminusone.data.isContainerType
 import com.example.globalminusone.data.policy.LauncherCardPresentationMode
 import com.example.globalminusone.data.policy.POPOUT_CAPABLE_CARD_TYPES
@@ -69,8 +74,9 @@ import com.example.globalminusone.data.policy.withCardPresentationMode
 import com.example.globalminusone.data.resolvedModalMenuMs
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.motion.AnimatedOverlayPresence
+import com.example.globalminusone.ui.motion.LocalOverlayMotionProgress
 import com.example.globalminusone.ui.motion.MotionTokens
-import com.example.globalminusone.ui.motion.overlayAnchoredMenuMotion
+import com.example.globalminusone.ui.motion.blockClosingTouches
 import com.example.globalminusone.ui.motion.overlayScrim
 import com.example.globalminusone.ui.panel.LocalPanelOverlayPortal
 import com.example.globalminusone.ui.panel.LocalPanelPalette
@@ -78,10 +84,12 @@ import com.example.globalminusone.core.back.OverlayBackRegistry
 import com.example.globalminusone.ui.panel.PanelBackEffect
 import com.example.globalminusone.ui.panel.PanelOverlayRadii
 import com.example.globalminusone.ui.panel.PanelOverlayTokens
+import com.example.globalminusone.ui.panel.PortalLayerTier
 import com.example.globalminusone.ui.panel.editor.CardDestructiveAction
-import com.example.globalminusone.ui.panel.keyboard.LocalPanelActiveSide
 import com.example.globalminusone.ui.panel.currentPanelOverlayTokens
 import com.example.globalminusone.ui.shared.GmoHairlineDivider
+import com.example.globalminusone.ui.shared.WorkspaceFallbackDialogHost
+import kotlin.math.roundToInt
 
 internal class AppContextSheetAction(
     val label: String,
@@ -111,13 +119,196 @@ internal class AppContextSheetModel(
     val customBody: (@Composable ColumnScope.() -> Unit)? = null
 )
 
-internal fun resolveActionSheetAlignment(side: TriggerSide, anchorCenterYFraction: Float? = null): Alignment {
-    val left = side == TriggerSide.LEFT
-    val y = anchorCenterYFraction?.takeIf { it.isFinite() }
-    return when {
-        y == null || y >= 0.68f -> if (left) Alignment.BottomStart else Alignment.BottomEnd
-        y < 0.36f -> if (left) Alignment.TopStart else Alignment.TopEnd
-        else -> if (left) Alignment.CenterStart else Alignment.CenterEnd
+internal enum class ActionSheetPlacementEdge {
+    BELOW,
+    ABOVE,
+    RIGHT_OF,
+    LEFT_OF,
+    CENTER_FALLBACK
+}
+
+internal data class ActionSheetPlacement(
+    val offset: IntOffset,
+    val pivotX: Float,
+    val pivotY: Float,
+    val edge: ActionSheetPlacementEdge
+)
+
+private class ActionSheetMotionAnchor {
+    var pivotX: Float = 0.5f
+    var pivotY: Float = 0.5f
+}
+
+internal fun translateAnchorToSafeArea(
+    anchorBoundsInRoot: Rect?,
+    hostBoundsInRoot: Rect,
+    fallbackTopInsetPx: Float = 0f
+): Rect? {
+    if (anchorBoundsInRoot == null || anchorBoundsInRoot.isEmpty) return null
+    if (!anchorBoundsInRoot.left.isFinite() || !anchorBoundsInRoot.top.isFinite() ||
+        !anchorBoundsInRoot.right.isFinite() || !anchorBoundsInRoot.bottom.isFinite()
+    ) {
+        return null
+    }
+    val hasHost = hostBoundsInRoot.left.isFinite() && hostBoundsInRoot.top.isFinite() &&
+        hostBoundsInRoot.width.isFinite() && hostBoundsInRoot.height.isFinite() &&
+        hostBoundsInRoot.width > 1f && hostBoundsInRoot.height > 1f
+    if (hasHost) {
+        return anchorBoundsInRoot.translate(-hostBoundsInRoot.left, -hostBoundsInRoot.top)
+    }
+    val safeTopInset = (fallbackTopInsetPx.takeIf { it.isFinite() } ?: 0f).coerceAtLeast(0f)
+    return if (safeTopInset > 0f) {
+        anchorBoundsInRoot.translate(0f, -safeTopInset)
+    } else {
+        anchorBoundsInRoot
+    }
+}
+
+private fun sanitizeAnchorInViewport(anchor: Rect?, viewportW: Int, viewportH: Int): Rect? {
+    if (anchor == null || anchor.isEmpty) return null
+    if (!anchor.left.isFinite() || !anchor.top.isFinite() ||
+        !anchor.right.isFinite() || !anchor.bottom.isFinite()
+    ) {
+        return null
+    }
+    val vw = viewportW.toFloat()
+    val vh = viewportH.toFloat()
+    if (anchor.right <= 0f || anchor.left >= vw || anchor.bottom <= 0f || anchor.top >= vh) return null
+    val left = anchor.left.coerceIn(0f, vw)
+    val top = anchor.top.coerceIn(0f, vh)
+    val right = anchor.right.coerceIn(left, vw)
+    val bottom = anchor.bottom.coerceIn(top, vh)
+    return if (right > left && bottom > top) Rect(left, top, right, bottom) else null
+}
+
+/**
+ * Pixel-accurate anchored placement for card/app context menus:
+ * prefers opening directly below -> above -> right/left of the long-pressed anchor within safe
+ * viewport bounds, falling back to centered placement when no valid anchor exists (never pinned
+ * to a fixed corner).
+ */
+internal fun computeActionSheetPlacement(
+    anchorInSafeArea: Rect?,
+    sheetSize: IntSize,
+    viewportSize: IntSize,
+    marginPx: Int,
+    gapPx: Int
+): ActionSheetPlacement {
+    val viewportW = viewportSize.width.coerceAtLeast(1)
+    val viewportH = viewportSize.height.coerceAtLeast(1)
+    val sheetW = sheetSize.width.coerceIn(1, viewportW)
+    val sheetH = sheetSize.height.coerceIn(1, viewportH)
+    val safeMargin = marginPx.coerceAtLeast(0)
+    val safeGap = gapPx.coerceAtLeast(0)
+    val minX = safeMargin.coerceAtMost((viewportW - sheetW).coerceAtLeast(0))
+    val maxX = (viewportW - sheetW - safeMargin).coerceAtLeast(minX)
+    val minY = safeMargin.coerceAtMost((viewportH - sheetH).coerceAtLeast(0))
+    val maxY = (viewportH - sheetH - safeMargin).coerceAtLeast(minY)
+
+    val anchor = sanitizeAnchorInViewport(anchorInSafeArea, viewportW, viewportH)
+        ?: return ActionSheetPlacement(
+            offset = IntOffset(
+                ((viewportW - sheetW) / 2).coerceIn(minX, maxX),
+                ((viewportH - sheetH) / 2).coerceIn(minY, maxY)
+            ),
+            pivotX = 0.5f,
+            pivotY = 0.5f,
+            edge = ActionSheetPlacementEdge.CENTER_FALLBACK
+        )
+
+    val anchorCx = (anchor.left + anchor.right) * 0.5f
+    val anchorCy = (anchor.top + anchor.bottom) * 0.5f
+    val alignedX = (anchorCx - sheetW * 0.5f).roundToInt().coerceIn(minX, maxX)
+    val alignedY = (anchorCy - sheetH * 0.5f).roundToInt().coerceIn(minY, maxY)
+    val spaceBelow = (viewportH - safeMargin) - (anchor.bottom + safeGap)
+    val spaceAbove = (anchor.top - safeGap) - safeMargin
+    val spaceRight = (viewportW - safeMargin) - (anchor.right + safeGap)
+    val spaceLeft = (anchor.left - safeGap) - safeMargin
+
+    val (placedX, placedY, edge) = selectAnchoredOffset(
+        anchor = anchor,
+        sheetW = sheetW,
+        sheetH = sheetH,
+        safeGap = safeGap,
+        alignedX = alignedX,
+        alignedY = alignedY,
+        minX = minX,
+        maxX = maxX,
+        minY = minY,
+        maxY = maxY,
+        spaceBelow = spaceBelow,
+        spaceAbove = spaceAbove,
+        spaceRight = spaceRight,
+        spaceLeft = spaceLeft
+    )
+    val pivotX = ((anchorCx - placedX) / sheetW.toFloat()).coerceIn(0.12f, 0.88f)
+    val pivotY = ((anchorCy - placedY) / sheetH.toFloat()).coerceIn(0.12f, 0.88f)
+    return ActionSheetPlacement(IntOffset(placedX, placedY), pivotX, pivotY, edge)
+}
+
+@Suppress("LongParameterList")
+private fun selectAnchoredOffset(
+    anchor: Rect,
+    sheetW: Int,
+    sheetH: Int,
+    safeGap: Int,
+    alignedX: Int,
+    alignedY: Int,
+    minX: Int,
+    maxX: Int,
+    minY: Int,
+    maxY: Int,
+    spaceBelow: Float,
+    spaceAbove: Float,
+    spaceRight: Float,
+    spaceLeft: Float
+): Triple<Int, Int, ActionSheetPlacementEdge> = when {
+    spaceBelow >= sheetH -> Triple(
+        alignedX,
+        (anchor.bottom + safeGap).roundToInt().coerceIn(minY, maxY),
+        ActionSheetPlacementEdge.BELOW
+    )
+    spaceAbove >= sheetH -> Triple(
+        alignedX,
+        (anchor.top - safeGap - sheetH).roundToInt().coerceIn(minY, maxY),
+        ActionSheetPlacementEdge.ABOVE
+    )
+    spaceRight >= sheetW || spaceLeft >= sheetW -> {
+        val preferRight = spaceRight >= sheetW && (spaceRight >= spaceLeft || spaceLeft < sheetW)
+        if (preferRight) {
+            Triple((anchor.right + safeGap).roundToInt().coerceIn(minX, maxX), alignedY, ActionSheetPlacementEdge.RIGHT_OF)
+        } else {
+            Triple((anchor.left - safeGap - sheetW).roundToInt().coerceIn(minX, maxX), alignedY, ActionSheetPlacementEdge.LEFT_OF)
+        }
+    }
+    maxOf(spaceBelow, spaceAbove) >= maxOf(spaceRight, spaceLeft) -> {
+        if (spaceBelow >= spaceAbove) Triple(alignedX, maxY, ActionSheetPlacementEdge.BELOW)
+        else Triple(alignedX, minY, ActionSheetPlacementEdge.ABOVE)
+    }
+    spaceRight >= spaceLeft -> Triple(maxX, alignedY, ActionSheetPlacementEdge.RIGHT_OF)
+    else -> Triple(minX, alignedY, ActionSheetPlacementEdge.LEFT_OF)
+}
+
+internal fun resolveActionSheetMaxHeightDp(availableHeight: androidx.compose.ui.unit.Dp): androidx.compose.ui.unit.Dp {
+    val safeH = availableHeight.value.takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 360f
+    val margin = if (safeH < 260f) 16f else 36f
+    val minHeight = minOf(220f, safeH.coerceAtLeast(0f))
+    return (safeH - margin).coerceIn(minHeight.coerceAtMost(safeH), safeH).dp
+}
+
+internal class ActionSheetClickGuard(
+    private val minIntervalMs: Long = 240L,
+    private val clockMs: () -> Long = { android.os.SystemClock.uptimeMillis() }
+) {
+    private var lastDispatchedAtMs: Long = Long.MIN_VALUE
+
+    fun tryAcquire(): Boolean {
+        val now = clockMs()
+        if (lastDispatchedAtMs != Long.MIN_VALUE && (now - lastDispatchedAtMs) in 0L until minIntervalMs) {
+            return false
+        }
+        lastDispatchedAtMs = now
+        return true
     }
 }
 
@@ -127,13 +318,12 @@ internal fun AppContextActionSheetHost(
 ) {
     val portal = LocalPanelOverlayPortal.current
     val portalKey = remember { Any() }
+    val latestVisible by rememberUpdatedState(visible)
     val latestModel by rememberUpdatedState(model)
     val latestDismiss by rememberUpdatedState(onDismiss)
     val latestAnchor by rememberUpdatedState(anchorBoundsInRoot)
     val palette = LocalPanelPalette.current
     val latestPalette by rememberUpdatedState(palette)
-    val activeSide = LocalPanelActiveSide.current
-    val latestSide by rememberUpdatedState(activeSide)
     PanelBackEffect(
         priority = OverlayBackRegistry.PRIORITY_PROPERTY_MODAL,
         ownerKeyPrefix = "panel.app_context_sheet",
@@ -142,9 +332,11 @@ internal fun AppContextActionSheetHost(
     if (portal != null) {
         DisposableEffect(portal, portalKey, visible) {
             if (visible) {
-                portal.upsert(portalKey, animated = true) {
+                portal.upsert(portalKey, animated = true, tier = PortalLayerTier.FLOATING_OVERLAY, bringToFront = true) {
                     val tokens = currentPanelOverlayTokens(latestPalette)
-                    AppContextActionSheetOverlay(latestModel, tokens.accent, tokens, latestSide, latestAnchor, latestDismiss)
+                    AppContextActionSheetOverlay(
+                        latestModel, tokens.accent, tokens, latestAnchor, latestVisible, latestDismiss
+                    )
                 }
             } else if (portal.contains(portalKey)) {
                 portal.dismiss(portalKey)
@@ -154,35 +346,30 @@ internal fun AppContextActionSheetHost(
         DisposableEffect(portal, portalKey) {
             onDispose { if (portal.contains(portalKey)) portal.remove(portalKey) }
         }
-    } else {
-        AnimatedOverlayPresence(visible = visible, animMs = palette.themeConfig.resolvedModalMenuMs()) {
-            val tokens = currentPanelOverlayTokens(palette)
-            AppContextActionSheetOverlay(latestModel, tokens.accent, tokens, activeSide, latestAnchor, latestDismiss)
+    } else if (visible) {
+        WorkspaceFallbackDialogHost(
+            onDismissRequest = latestDismiss,
+            dismissOnClickOutside = true,
+            dismissOnBackPress = true
+        ) {
+            val tokens = currentPanelOverlayTokens(latestPalette)
+            AppContextActionSheetOverlay(
+                latestModel, tokens.accent, tokens, latestAnchor, interactive = true, onDismiss = latestDismiss
+            )
         }
     }
-}
-
-internal fun resolveAnchorFraction(anchorBounds: Rect?, hostBounds: Rect, fallbackHeight: Float): Float? {
-    val hasHost = hostBounds.top.isFinite() && hostBounds.height.isFinite() && hostBounds.height > 1f
-    val top = if (hasHost) hostBounds.top else 0f
-    val height = if (hasHost) hostBounds.height else fallbackHeight
-    if (anchorBounds == null || anchorBounds.isEmpty || !height.isFinite() || height <= 1f) return null
-    val centerY = anchorBounds.center.y
-    if (!centerY.isFinite()) return null
-    return ((centerY - top) / height).takeIf { it.isFinite() }?.coerceIn(0f, 1f)
 }
 
 @Composable
 private fun AppContextActionSheetOverlay(
     model: AppContextSheetModel, accent: Color, tokens: PanelOverlayTokens,
-    activeSide: TriggerSide, anchorBoundsInRoot: Rect?, onDismiss: () -> Unit
+    anchorBoundsInRoot: Rect?, interactive: Boolean, onDismiss: () -> Unit
 ) {
-    val hostView = LocalView.current
+    val density = LocalDensity.current
     val animMs = LocalPanelPalette.current.themeConfig.resolvedModalMenuMs()
     var hostBounds by remember { mutableStateOf(Rect.Zero) }
-    val anchorFraction = resolveAnchorFraction(anchorBoundsInRoot, hostBounds, hostView.height.toFloat())
-    val pivotX = if (activeSide == TriggerSide.LEFT) 0.14f else 0.86f
-    val pivotY = anchorFraction ?: 0.86f
+    val clickGuard = remember { ActionSheetClickGuard() }
+    val motionAnchor = remember { ActionSheetMotionAnchor() }
     val bodyKey = (model.customBody != null) to model.title
     var previousBodyKey by remember { mutableStateOf(bodyKey) }
     val bodyAlpha = remember { Animatable(1f) }
@@ -196,31 +383,129 @@ private fun AppContextActionSheetOverlay(
             bodyAlpha.animateTo(1f, MotionTokens.overlayEnterSpring(animMs))
         }
     }
-    BoxWithConstraints(
-        modifier = Modifier.fillMaxSize().onGloballyPositioned { hostBounds = it.boundsInRoot() }
-            .statusBarsPadding().navigationBarsPadding().imePadding().overlayScrim(Color.Black, 0.20f)
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { onDismiss() },
-        contentAlignment = resolveActionSheetAlignment(activeSide, anchorFraction)
+    val guardedClick: (() -> Unit) -> () -> Unit = { action ->
+        {
+            if (interactive && clickGuard.tryAcquire()) action()
+        }
+    }
+    val marginPx = with(density) { 10.dp.roundToPx() }
+    val gapPx = with(density) { 8.dp.roundToPx() }
+    val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+    val anchorInSafeArea = translateAnchorToSafeArea(anchorBoundsInRoot, hostBounds, fallbackTopInsetPx = statusBarTopPx)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .blockClosingTouches(!interactive)
+            .overlayScrim(Color.Black, 0.20f)
+            .clickable(
+                enabled = interactive,
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) { onDismiss() }
     ) {
-        val widthFraction = if (maxWidth < 310.dp) 0.90f else 0.78f
-        Surface(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp).widthIn(min = 236.dp, max = 288.dp)
-                .fillMaxWidth(widthFraction).heightIn(max = (maxHeight - 36.dp).coerceAtLeast(220.dp))
-                .overlayAnchoredMenuMotion(anchorFractionX = pivotX, anchorFractionY = pivotY)
-                .animateContentSize(animationSpec = MotionTokens.sizeSpring(animMs))
-                .clip(RoundedCornerShape(PanelOverlayRadii.Sheet))
-                .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
-            shape = RoundedCornerShape(PanelOverlayRadii.Sheet),
-            color = tokens.sheetBg, border = null, shadowElevation = 12.dp
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+                .onGloballyPositioned { if (it.isAttached) hostBounds = it.boundsInRoot() }
         ) {
-            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                ActionSheetHeader(model.title, model.subtitle, tokens, model.onBack, onDismiss)
-                Box(Modifier.weight(1f, fill = false).graphicsLayer { alpha = bodyAlpha.value }) {
-                    val customBody = model.customBody
-                    if (customBody != null) {
-                        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(8.dp), content = customBody)
-                    } else ActionSheetDefaultBody(model, accent, tokens)
+            val safeMaxWidth = (maxWidth - 20.dp).coerceAtLeast(200.dp)
+            val sheetMaxWidth = minOf(288.dp, safeMaxWidth)
+            val sheetMinWidth = minOf(236.dp, sheetMaxWidth)
+            val sheetMaxHeight = resolveActionSheetMaxHeightDp(maxHeight)
+            Layout(
+                modifier = Modifier.fillMaxSize(),
+                content = {
+                    ActionSheetSurfaceCard(
+                        model = model,
+                        accent = accent,
+                        tokens = tokens,
+                        animMs = animMs,
+                        bodyAlpha = bodyAlpha.value,
+                        minWidth = sheetMinWidth,
+                        maxWidth = sheetMaxWidth,
+                        maxHeight = sheetMaxHeight,
+                        motionAnchor = motionAnchor,
+                        interactive = interactive,
+                        guardedClick = guardedClick,
+                        onDismiss = onDismiss
+                    )
+                }
+            ) { measurables, constraints ->
+                val placeable = measurables.single().measure(constraints.copy(minWidth = 0, minHeight = 0))
+                val placement = computeActionSheetPlacement(
+                    anchorInSafeArea = anchorInSafeArea,
+                    sheetSize = IntSize(placeable.width, placeable.height),
+                    viewportSize = IntSize(constraints.maxWidth, constraints.maxHeight),
+                    marginPx = marginPx,
+                    gapPx = gapPx
+                )
+                motionAnchor.pivotX = placement.pivotX
+                motionAnchor.pivotY = placement.pivotY
+                layout(constraints.maxWidth, constraints.maxHeight) {
+                    placeable.place(placement.offset)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionSheetSurfaceCard(
+    model: AppContextSheetModel,
+    accent: Color,
+    tokens: PanelOverlayTokens,
+    animMs: Int,
+    bodyAlpha: Float,
+    minWidth: androidx.compose.ui.unit.Dp,
+    maxWidth: androidx.compose.ui.unit.Dp,
+    maxHeight: androidx.compose.ui.unit.Dp,
+    motionAnchor: ActionSheetMotionAnchor,
+    interactive: Boolean,
+    guardedClick: (() -> Unit) -> () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val progressProvider = LocalOverlayMotionProgress.current
+    Surface(
+        modifier = modifier
+            .widthIn(min = minWidth, max = maxWidth)
+            .heightIn(max = maxHeight)
+            .graphicsLayer {
+                val p = progressProvider?.invoke()?.coerceIn(0f, 1f) ?: 1f
+                val scale = 0.90f + 0.10f * p
+                val py = motionAnchor.pivotY
+                val yDir = when {
+                    py < 0.36f -> -1f
+                    py >= 0.68f -> 1f
+                    else -> 0f
+                }
+                alpha = p
+                translationY = yDir * (1f - p) * 14.dp.toPx()
+                scaleX = scale
+                scaleY = scale
+                transformOrigin = TransformOrigin(motionAnchor.pivotX, py)
+            }
+            .animateContentSize(animationSpec = MotionTokens.sizeSpring(animMs))
+            .clip(RoundedCornerShape(PanelOverlayRadii.Sheet))
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {},
+        shape = RoundedCornerShape(PanelOverlayRadii.Sheet),
+        color = tokens.sheetBg, border = null, shadowElevation = 12.dp
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            ActionSheetHeader(model.title, model.subtitle, tokens, model.onBack, interactive, onDismiss)
+            Box(Modifier.weight(1f, fill = false).graphicsLayer { alpha = bodyAlpha }) {
+                val customBody = model.customBody
+                if (customBody != null) {
+                    Column(
+                        Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        content = customBody
+                    )
+                } else {
+                    ActionSheetDefaultBody(model, accent, tokens, interactive, guardedClick)
                 }
             }
         }
@@ -233,6 +518,8 @@ private fun ActionSheetDefaultBody(
     model: AppContextSheetModel,
     accent: Color,
     tokens: PanelOverlayTokens,
+    interactive: Boolean,
+    guardedClick: (() -> Unit) -> () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -246,7 +533,7 @@ private fun ActionSheetDefaultBody(
         }
         model.primaryTiles.chunked(4).forEach { rowTiles ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                rowTiles.forEach { tile -> ActionSheetPrimaryTile(tile, accent, tokens, Modifier.weight(1f)) }
+                rowTiles.forEach { tile -> ActionSheetPrimaryTile(tile, accent, tokens, interactive, guardedClick, Modifier.weight(1f)) }
             }
         }
         Column(
@@ -270,20 +557,20 @@ private fun ActionSheetDefaultBody(
                             .padding(3.dp),
                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                     ) {
-                        group.options.forEach { ActionSheetSegmentChip(it, tokens, Modifier.weight(1f)) }
+                        group.options.forEach { ActionSheetSegmentChip(it, tokens, interactive, guardedClick, Modifier.weight(1f)) }
                     }
                 }
             }
             model.secondaryActions.chunked(2).forEach { pair ->
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    pair.forEach { act -> ActionSheetPillRow(act, tokens, Modifier.weight(1f)) }
+                    pair.forEach { act -> ActionSheetPillRow(act, tokens, interactive, guardedClick, Modifier.weight(1f)) }
                     if (pair.size == 1) Spacer(Modifier.weight(1f))
                 }
             }
             if (model.destructiveActions.isNotEmpty()) {
                 GmoHairlineDivider()
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    model.destructiveActions.forEach { act -> ActionSheetPillRow(act, tokens, Modifier.weight(1f)) }
+                    model.destructiveActions.forEach { act -> ActionSheetPillRow(act, tokens, interactive, guardedClick, Modifier.weight(1f)) }
                 }
             }
         }
@@ -297,6 +584,7 @@ private fun ActionSheetHeader(
     subtitle: String,
     tokens: PanelOverlayTokens,
     onBack: (() -> Unit)?,
+    interactive: Boolean,
     onDismiss: () -> Unit
 ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -305,7 +593,7 @@ private fun ActionSheetHeader(
                 modifier = Modifier
                     .size(36.dp)
                     .clip(CircleShape)
-                    .clickable(role = Role.Button, onClick = onBack)
+                    .clickable(enabled = interactive, role = Role.Button, onClick = onBack)
                     .semantics(mergeDescendants = true) {
                         contentDescription = "返回"
                         role = Role.Button
@@ -328,7 +616,7 @@ private fun ActionSheetHeader(
             modifier = Modifier
                 .size(36.dp)
                 .clip(CircleShape)
-                .clickable(role = Role.Button, onClick = onDismiss)
+                .clickable(enabled = interactive, role = Role.Button, onClick = onDismiss)
                 .semantics(mergeDescendants = true) {
                     contentDescription = "关闭菜单"
                     role = Role.Button
@@ -348,6 +636,8 @@ private fun ActionSheetPrimaryTile(
     action: AppContextSheetAction,
     accent: Color,
     tokens: PanelOverlayTokens,
+    interactive: Boolean,
+    guardedClick: (() -> Unit) -> () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val tint = if (action.enabled) accent else tokens.textMuted
@@ -358,7 +648,7 @@ private fun ActionSheetPrimaryTile(
             .heightIn(min = 48.dp)
             .clip(shape)
             .background(tokens.surfaceCard)
-            .clickable(enabled = action.enabled, onClick = action.onClick)
+            .clickable(enabled = interactive && action.enabled, onClick = guardedClick(action.onClick))
             .padding(horizontal = 4.dp, vertical = 6.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(3.dp)
@@ -373,6 +663,8 @@ private fun ActionSheetPrimaryTile(
 private fun ActionSheetSegmentChip(
     option: AppContextSheetSegment,
     tokens: PanelOverlayTokens,
+    interactive: Boolean,
+    guardedClick: (() -> Unit) -> () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val selected = option.selected
@@ -395,7 +687,7 @@ private fun ActionSheetSegmentChip(
             .then(shadowMod)
             .clip(shape)
             .background(bg)
-            .clickable(enabled = option.enabled, onClick = option.onClick)
+            .clickable(enabled = interactive && option.enabled, onClick = guardedClick(option.onClick))
             .padding(horizontal = 3.dp, vertical = 6.dp)
     ) {
         Text(
@@ -410,7 +702,13 @@ private fun ActionSheetSegmentChip(
 
 @NonRestartableComposable
 @Composable
-private fun ActionSheetPillRow(action: AppContextSheetAction, tokens: PanelOverlayTokens, modifier: Modifier = Modifier) {
+private fun ActionSheetPillRow(
+    action: AppContextSheetAction,
+    tokens: PanelOverlayTokens,
+    interactive: Boolean,
+    guardedClick: (() -> Unit) -> () -> Unit,
+    modifier: Modifier = Modifier
+) {
     val tint = when {
         !action.enabled -> tokens.textMuted
         action.destructive -> tokens.destructive
@@ -426,7 +724,7 @@ private fun ActionSheetPillRow(action: AppContextSheetAction, tokens: PanelOverl
             .heightIn(min = 36.dp)
             .clip(shape)
             .background(bg)
-            .clickable(enabled = action.enabled, onClick = action.onClick)
+            .clickable(enabled = interactive && action.enabled, onClick = guardedClick(action.onClick))
             .padding(horizontal = 9.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -451,21 +749,22 @@ internal fun buildCardOptionsSheetModel(
     onRequestDestructive: (CardDestructiveAction) -> Unit,
     isEditMode: Boolean = false, onEnterEdit: (() -> Unit)? = null,
     onTransfer: ((move: Boolean) -> Unit)? = null,
-    onMoveLinearOrder: ((up: Boolean) -> Unit)? = null,
+    onMoveLinearOrder: ((up: Boolean) -> Boolean)? = null,
     onRename: (() -> Unit)? = null,
     dismissOnInlineSubView: Boolean = false,
-    sourcePageId: String? = null
+    sourcePageId: String? = null,
+    onMutationFailed: (() -> Unit)? = null
 ): AppContextSheetModel {
     val primaryTiles = buildCardPrimaryTiles(
         item, pageIndex, sourcePageId, isEditMode, layoutLocked, layoutActions, canAddChild,
-        onDismiss, onEnterEdit, onAddChild, onOpenProperties
+        onDismiss, onEnterEdit, onAddChild, onOpenProperties, onMutationFailed
     )
     val segmentedGroups = listOfNotNull(
-        buildContainerColSegmentGroup(item, pageIndex, sourcePageId, layoutLocked, layoutActions, onDismiss)
+        buildContainerColSegmentGroup(item, pageIndex, sourcePageId, layoutLocked, layoutActions, onDismiss, onMutationFailed)
     )
     val secondary = buildCardSecondaryActions(
         item, pageIndex, sourcePageId, pageLayoutType, inFolderEdit, isEditMode, layoutLocked, layoutActions,
-        canAddAbove, onDismiss, onAddAbove, onTransfer, onMoveLinearOrder, onRename, dismissOnInlineSubView
+        canAddAbove, onDismiss, onAddAbove, onTransfer, onMoveLinearOrder, onRename, dismissOnInlineSubView, onMutationFailed
     )
     return AppContextSheetModel(
         title = item.title.ifBlank { item.type.label }, subtitle = item.type.label,
@@ -476,10 +775,24 @@ internal fun buildCardOptionsSheetModel(
     )
 }
 
+private fun commitCardSheetMutation(
+    layoutActions: CardLayoutActions?,
+    sourcePageId: String?,
+    pageIndex: Int,
+    componentId: String,
+    onDismiss: () -> Unit,
+    onMutationFailed: (() -> Unit)?,
+    transform: (ComponentItem) -> ComponentItem
+) {
+    val ok = layoutActions?.updateComponentByPageId(sourcePageId, pageIndex, componentId, transform) == true
+    if (ok) onDismiss() else onMutationFailed?.invoke()
+}
+
 private fun buildCardPrimaryTiles(
     item: ComponentItem, pageIndex: Int, sourcePageId: String?, isEditMode: Boolean, layoutLocked: Boolean,
     layoutActions: CardLayoutActions?, canAddChild: Boolean, onDismiss: () -> Unit,
-    onEnterEdit: (() -> Unit)?, onAddChild: () -> Unit, onOpenProperties: () -> Unit
+    onEnterEdit: (() -> Unit)?, onAddChild: () -> Unit, onOpenProperties: () -> Unit,
+    onMutationFailed: (() -> Unit)?
 ): List<AppContextSheetAction> = buildList {
     if (!isEditMode && onEnterEdit != null) {
         add(AppContextSheetAction("编辑布局", Icons.Rounded.Edit, !layoutLocked) { onDismiss(); onEnterEdit() })
@@ -493,23 +806,23 @@ private fun buildCardPrimaryTiles(
         else LauncherCardPresentationMode.POPUP_ICON
         val shortLabel = if (nextMode == LauncherCardPresentationMode.POPUP_ICON) "切图标" else "切平铺"
         add(AppContextSheetAction(shortLabel, Icons.Rounded.OpenInNew, layoutActions != null && !layoutLocked) {
-            onDismiss()
-            layoutActions?.updateComponentByPageId(sourcePageId, pageIndex, item.id) { withCardPresentationMode(it, nextMode) }
+            commitCardSheetMutation(layoutActions, sourcePageId, pageIndex, item.id, onDismiss, onMutationFailed) {
+                withCardPresentationMode(it, nextMode)
+            }
         })
     }
 }
 
 private fun buildContainerColSegmentGroup(
     item: ComponentItem, pageIndex: Int, sourcePageId: String?, layoutLocked: Boolean,
-    layoutActions: CardLayoutActions?, onDismiss: () -> Unit
+    layoutActions: CardLayoutActions?, onDismiss: () -> Unit, onMutationFailed: (() -> Unit)?
 ): AppContextSheetSegmentGroup? {
     if (!item.type.isContainerType()) return null
     val canMutate = layoutActions != null && !layoutLocked
     val options = listOf(2, 3, 4, 5, 6).map { cols ->
         val selected = item.containerLayout == ContainerLayoutType.GRID && item.containerColumns.coerceIn(1, 8) == cols
         AppContextSheetSegment("${cols}列", selected, enabled = canMutate) {
-            onDismiss()
-            layoutActions?.updateComponentByPageId(sourcePageId, pageIndex, item.id) {
+            commitCardSheetMutation(layoutActions, sourcePageId, pageIndex, item.id, onDismiss, onMutationFailed) {
                 it.copy(containerLayout = ContainerLayoutType.GRID, containerColumns = cols)
             }
         }
@@ -519,13 +832,15 @@ private fun buildContainerColSegmentGroup(
 
 private fun buildContainerSecondaryActions(
     item: ComponentItem, pageIndex: Int, sourcePageId: String?,
-    canMutate: Boolean, layoutActions: CardLayoutActions?, onDismiss: () -> Unit
+    canMutate: Boolean, layoutActions: CardLayoutActions?, onDismiss: () -> Unit, onMutationFailed: (() -> Unit)?
 ): List<AppContextSheetAction> = buildList {
     if (item.type == ComponentType.CONTAINER_BOX) {
         val nextCompact = !item.containerCompact
         val label = if (item.containerCompact) "切换为平铺展开" else "切换为紧凑气泡"
         add(AppContextSheetAction(label, Icons.Rounded.Dashboard, enabled = canMutate) {
-            onDismiss(); layoutActions?.updateComponentByPageId(sourcePageId, pageIndex, item.id) { it.copy(containerCompact = nextCompact) }
+            commitCardSheetMutation(layoutActions, sourcePageId, pageIndex, item.id, onDismiss, onMutationFailed) {
+                it.copy(containerCompact = nextCompact)
+            }
         })
     }
     if (item.type.isContainerType()) {
@@ -533,7 +848,9 @@ private fun buildContainerSecondaryActions(
         val nextLayout = if (isGrid) ContainerLayoutType.FREE else ContainerLayoutType.GRID
         val label = if (isGrid) "内部：自由布局" else "内部：网格布局"
         add(AppContextSheetAction(label, Icons.Rounded.SwapHoriz, enabled = canMutate) {
-            onDismiss(); layoutActions?.updateComponentByPageId(sourcePageId, pageIndex, item.id) { it.copy(containerLayout = nextLayout) }
+            commitCardSheetMutation(layoutActions, sourcePageId, pageIndex, item.id, onDismiss, onMutationFailed) {
+                it.copy(containerLayout = nextLayout)
+            }
         })
     }
 }
@@ -542,8 +859,8 @@ private fun buildCardSecondaryActions(
     item: ComponentItem, pageIndex: Int, sourcePageId: String?, pageLayoutType: PageLayoutType?, inFolderEdit: Boolean,
     isEditMode: Boolean, layoutLocked: Boolean, layoutActions: CardLayoutActions?, canAddAbove: Boolean,
     onDismiss: () -> Unit, onAddAbove: () -> Unit,
-    onTransfer: ((move: Boolean) -> Unit)?, onMoveLinearOrder: ((up: Boolean) -> Unit)?,
-    onRename: (() -> Unit)?, dismissOnInlineSubView: Boolean
+    onTransfer: ((move: Boolean) -> Unit)?, onMoveLinearOrder: ((up: Boolean) -> Boolean)?,
+    onRename: (() -> Unit)?, dismissOnInlineSubView: Boolean, onMutationFailed: (() -> Unit)?
 ): List<AppContextSheetAction> {
     val actions = mutableListOf<AppContextSheetAction>()
     val canMutate = layoutActions != null && !layoutLocked
@@ -552,11 +869,15 @@ private fun buildCardSecondaryActions(
         run()
     }
     onRename?.let { actions += AppContextSheetAction("重命名", Icons.Rounded.EditNote, !layoutLocked, onClick = wrapSubView(it)) }
-    actions += buildContainerSecondaryActions(item, pageIndex, sourcePageId, canMutate, layoutActions, onDismiss)
+    actions += buildContainerSecondaryActions(item, pageIndex, sourcePageId, canMutate, layoutActions, onDismiss, onMutationFailed)
     if (inFolderEdit) return actions
     onMoveLinearOrder?.takeIf { !isEditMode && pageLayoutType == PageLayoutType.LINEAR }?.let { moveLinear ->
-        actions += AppContextSheetAction("上移", Icons.Rounded.KeyboardArrowUp, !layoutLocked) { onDismiss(); moveLinear(true) }
-        actions += AppContextSheetAction("下移", Icons.Rounded.KeyboardArrowDown, !layoutLocked) { onDismiss(); moveLinear(false) }
+        actions += AppContextSheetAction("上移", Icons.Rounded.KeyboardArrowUp, !layoutLocked) {
+            if (moveLinear(true)) onDismiss() else onMutationFailed?.invoke()
+        }
+        actions += AppContextSheetAction("下移", Icons.Rounded.KeyboardArrowDown, !layoutLocked) {
+            if (moveLinear(false)) onDismiss() else onMutationFailed?.invoke()
+        }
     }
     onTransfer?.let { transfer ->
         actions += AppContextSheetAction("复制到", Icons.Rounded.ContentCopy, !layoutLocked, onClick = wrapSubView { transfer(false) })

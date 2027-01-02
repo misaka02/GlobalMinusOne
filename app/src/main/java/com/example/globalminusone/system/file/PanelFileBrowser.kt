@@ -251,9 +251,17 @@ class FileBrowserIo(
     /** Access is checked even for a cache hit, so revoked grants never expose old rows. */
     fun checkDirectoryAccess(location: BrowserLocation) = validateDirectoryAccess(location)
 
+    suspend fun checkDirectoryAccessAsync(location: BrowserLocation) = withContext(ioDispatcher) {
+        validateDirectoryAccess(location)
+    }
+
     fun cachedDirectory(location: BrowserLocation): List<BrowserEntry>? {
         validateDirectoryAccess(location)
         return DirectoryMemoryCache.get(location.key)
+    }
+
+    suspend fun cachedDirectoryAsync(location: BrowserLocation): List<BrowserEntry>? = withContext(ioDispatcher) {
+        cachedDirectory(location)
     }
 
     fun isDirectoryCacheFresh(location: BrowserLocation): Boolean = DirectoryMemoryCache.isFresh(location.key)
@@ -413,7 +421,7 @@ class FileBrowserIo(
     }
 
     private suspend fun openStream(entry: BrowserEntry): InputStream = when {
-        entry.location.rootAccess -> RootFileIo.read(entry.location, 32 * 1024 * 1024).inputStream()
+        entry.location.rootAccess -> RootFileIo.openStream(entry.location, 32L * 1024 * 1024)
         entry.location.path != null -> checkedFile(entry.location).inputStream()
         else -> resolver.openInputStream(documentUri(entry.location)) ?: throw IOException("无法打开文件")
     }

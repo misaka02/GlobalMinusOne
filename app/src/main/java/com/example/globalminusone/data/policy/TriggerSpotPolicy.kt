@@ -63,6 +63,7 @@ data class TriggerSpotConfig(
     val vibrate: Boolean? = null,
     val useSystemVibrate: Boolean? = null,
     val minimumSwipeDistanceDp: Int? = null,
+    val secondSlideTimeoutMs: Int? = null,
     val singleTapAction: GestureAction = GestureAction.NONE,
     val doubleTapAction: GestureAction = GestureAction.NONE,
     val longPressAction: GestureAction = GestureAction.NONE,
@@ -76,6 +77,8 @@ data class TriggerSpotConfig(
     val ballPosYPercent: Float = 0.65f,
     val ballAutoSnap: Boolean = false,
     val ballBreatheMode: Boolean = false,
+    val ballInteractionMode: SuspensionBallInteractionMode? = null,
+    val ballPositionLocked: Boolean? = null,
     val openAnchorMode: ShowSideMode = ShowSideMode.FOLLOW_TRIGGER,
     val landscapeBehavior: LandscapeTriggerBehavior? = null,
     val bindingMode: TriggerSpotBindingMode = TriggerSpotBindingMode.SHARED_MAIN,
@@ -192,6 +195,8 @@ fun spotToTriggerConfig(
         useSystemVibrate = spot.useSystemVibrate ?: base.useSystemVibrate,
         minimumSwipeDistanceDp = (spot.minimumSwipeDistanceDp ?: base.minimumSwipeDistanceDp)
             .coerceIn(MIN_TRIGGER_SWIPE_DP, MAX_TRIGGER_SWIPE_DP),
+        secondSlideTimeoutMs = (spot.secondSlideTimeoutMs ?: base.secondSlideTimeoutMs)
+            .coerceIn(MIN_SECOND_SLIDE_TIMEOUT_MS, MAX_SECOND_SLIDE_TIMEOUT_MS),
         singleTapAction = spot.singleTapAction,
         doubleTapAction = spot.doubleTapAction,
         longPressAction = spot.longPressAction,
@@ -214,6 +219,8 @@ fun spotToSuspensionBallConfig(spot: TriggerSpotConfig, base: SuspensionBallConf
         defaultShowSide = spot.openAnchorMode,
         vibrate = spot.vibrate ?: base.vibrate,
         useSystemVibrate = spot.useSystemVibrate ?: base.useSystemVibrate,
+        interactionMode = spot.ballInteractionMode ?: base.interactionMode,
+        positionLocked = spot.ballPositionLocked ?: base.positionLocked,
         singleTapAction = spot.singleTapAction,
         doubleTapAction = spot.doubleTapAction,
         longPressAction = spot.longPressAction,
@@ -436,10 +443,54 @@ internal object TriggerSpotOperations {
             return null
         }
         val updated = baseList.toMutableList().apply { this[idx] = nextSpot }
-        return if (current.triggerSpots.isEmpty() && updated.size == 1 && isPlainPrimaryTriggerSpot(nextSpot)) {
+        val preserveCustomPerSpot =
+            current.triggerConfig.landscapeBehavior == LandscapeTriggerBehavior.CUSTOM_PER_SPOT
+        return if (
+            current.triggerSpots.isEmpty() &&
+            updated.size == 1 &&
+            !preserveCustomPerSpot &&
+            isPlainPrimaryTriggerSpot(nextSpot)
+        ) {
             syncSingleSpotBackIfEligible(current, updated)
         } else {
-            current.copy(triggerSpots = updated)
+            syncPrimarySpotsBackToGlobalConfig(
+                state = current.copy(triggerSpots = updated),
+                changedSpotIds = listOf(spotId),
+                previousSpots = baseList
+            )
+        }
+    }
+
+    fun updateSpotsBatch(
+        current: GlobalMinusOneState,
+        updates: Map<String, (TriggerSpotConfig) -> TriggerSpotConfig>,
+        ignoreLock: Boolean = false
+    ): GlobalMinusOneState? {
+        if (updates.isEmpty()) return current
+        if (!ignoreLock && current.advancedConfig.layoutLocked) return null
+        val baseList = materializeTriggerSpots(current)
+        val updated = baseList.toMutableList()
+        for ((spotId, transform) in updates) {
+            val idx = updated.indexOfFirst { it.id == spotId }
+            if (idx < 0) return null
+            updated[idx] = transform(updated[idx]).copy(id = spotId)
+        }
+        if (baseList.any { it.enabled } && updated.none { it.enabled }) return null
+        val preserveCustomPerSpot =
+            current.triggerConfig.landscapeBehavior == LandscapeTriggerBehavior.CUSTOM_PER_SPOT
+        return if (
+            current.triggerSpots.isEmpty() &&
+            updated.size == 1 &&
+            !preserveCustomPerSpot &&
+            isPlainPrimaryTriggerSpot(updated.single())
+        ) {
+            syncSingleSpotBackIfEligible(current, updated)
+        } else {
+            syncPrimarySpotsBackToGlobalConfig(
+                state = current.copy(triggerSpots = updated),
+                changedSpotIds = updates.keys,
+                previousSpots = baseList
+            )
         }
     }
 
@@ -449,6 +500,58 @@ internal object TriggerSpotOperations {
         if (!canRemoveTriggerSpot(baseList, spotId)) return null
         val remaining = baseList.filterNot { it.id == spotId }
         return syncSingleSpotBackIfEligible(current, remaining)
+    }
+
+    /** Restores default primary trigger spot(s) for the active [TriggerWay] when only custom spots remain. */
+    fun restorePrimarySpots(current: GlobalMinusOneState): GlobalMinusOneState? {
+        if (current.advancedConfig.layoutLocked) return null
+        if (current.triggerConfig.triggerWay == TriggerWay.NONE) return null
+        val existing = materializeTriggerSpots(current)
+        val freshPrimary = buildPrimaryTriggerSpots(current.triggerConfig, current.suspensionBallConfig)
+        if (freshPrimary.isEmpty()) return null
+        val missing = freshPrimary.filter { candidate -> existing.none { it.id == candidate.id } }
+        if (missing.isEmpty()) return null
+        val budget = (MAX_TRIGGER_SPOTS - existing.size).coerceAtLeast(0)
+        if (budget <= 0) return null
+        val toPrepend = if (
+            missing.size > budget &&
+            budget == 1 &&
+            TriggerModeProfilePolicy.effectiveTriggerPosition(current.triggerConfig) == TriggerPosition.BOTH &&
+            missing.all { it.spotType == TriggerSpotType.EDGE_BAR }
+        ) {
+            listOf(
+                missing.first().copy(
+                    id = PRIMARY_EDGE_SPOT_ID,
+                    name = "${TriggerPosition.BOTH.label}主入口",
+                    edge = TriggerPosition.BOTH
+                )
+            )
+        } else {
+            missing.take(budget)
+        }
+        return current.copy(triggerSpots = toPrepend + existing)
+    }
+
+    /** Re-enables all disabled primary spot(s) matching the active [TriggerWay]. */
+    fun enablePrimarySpots(current: GlobalMinusOneState): GlobalMinusOneState? {
+        if (current.advancedConfig.layoutLocked) return null
+        if (current.triggerSpots.isEmpty()) return null
+        val targetIds = when (current.triggerConfig.triggerWay) {
+            TriggerWay.NONE -> emptySet()
+            TriggerWay.SUSPENSION_BALL -> setOf(PRIMARY_BALL_SPOT_ID)
+            else -> setOf(PRIMARY_EDGE_SPOT_ID, PRIMARY_EDGE_LEFT_SPOT_ID, PRIMARY_EDGE_RIGHT_SPOT_ID)
+        }
+        if (targetIds.isEmpty()) return null
+        var changed = false
+        val updated = current.triggerSpots.map { spot ->
+            if (spot.id in targetIds && !spot.enabled) {
+                changed = true
+                spot.copy(enabled = true)
+            } else {
+                spot
+            }
+        }
+        return if (changed) current.copy(triggerSpots = updated) else null
     }
 
     private fun syncSingleSpotBackIfEligible(
@@ -461,8 +564,16 @@ internal object TriggerSpotOperations {
                 triggerSpots = emptyList()
             )
         }
-        if (remaining.size != 1 || !isPlainPrimaryTriggerSpot(remaining.first())) {
-            return current.copy(triggerSpots = remaining)
+        val preserveCustomPerSpot =
+            current.triggerConfig.landscapeBehavior == LandscapeTriggerBehavior.CUSTOM_PER_SPOT
+        if (remaining.size != 1 || preserveCustomPerSpot || !isPlainPrimaryTriggerSpot(remaining.first())) {
+            val remainingState = current.copy(triggerSpots = remaining)
+            val only = remaining.singleOrNull()
+            return if (only != null && isPrimaryTriggerSpotId(only.id)) {
+                syncPrimarySpotsBackToGlobalConfig(remainingState, listOf(only.id))
+            } else {
+                remainingState
+            }
         }
         val only = remaining.first()
         return when (only.spotType) {

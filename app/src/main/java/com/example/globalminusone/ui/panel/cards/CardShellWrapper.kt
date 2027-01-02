@@ -453,7 +453,7 @@ private fun CardShellSurfaceHost(
                 .then(marginModifier)
                 .then(borderModifier)
                 .panelCardBounds(item.id)
-                .onGloballyPositioned { onAnchorBounds(it.boundsInRoot()) }
+                .onGloballyPositioned { if (it.isAttached) onAnchorBounds(it.boundsInRoot()) }
                 .cardLongPressToEdit(
                     item.id,
                     canHoldSurface,
@@ -724,11 +724,14 @@ private fun resolveCardContextSheetModel(
         onTransfer = if (!insideContainerChild) ({ moving -> onSubViewChange(if (moving) "move" else "copy") }) else null,
         onMoveLinearOrder = if (!insideContainerChild) ({ up ->
             val targetPage = resolveTargetPageIndex(layoutActions.current.pages, resolvedPageId)
-            if (targetPage >= 0) layoutActions.moveComponentOrderInLinearPage(targetPage, item.id, up)
+            targetPage >= 0 && layoutActions.moveComponentOrderInLinearPage(targetPage, item.id, up)
         }) else null,
         onRename = { onSubViewChange("rename") },
         dismissOnInlineSubView = false,
-        sourcePageId = resolvedPageId
+        sourcePageId = resolvedPageId,
+        onMutationFailed = {
+            Toast.makeText(context, "更改未保存，布局可能已锁定或目标已变化", Toast.LENGTH_SHORT).show()
+        }
     )
 }
 
@@ -752,10 +755,11 @@ private fun buildCardInlineSubViewIfActive(
             pages = layoutSnap.pages,
             layoutLocked = layoutLocked,
             onSaveRename = { nextName ->
-                layoutActions.updateComponentByPageId(sourcePageId, pageIndex, item.id) {
+                val saved = layoutActions.updateComponentByPageId(sourcePageId, pageIndex, item.id) {
                     it.copy(title = nextName)
                 }
-                onDismiss()
+                if (saved) onDismiss()
+                else Toast.makeText(context, "重命名未保存，布局可能已锁定或目标已变化", Toast.LENGTH_SHORT).show()
             },
             onConfirmTransfer = { targetPageId, targetContainerId ->
                 val saved = sourcePageId != null && layoutActions.transferComponent(
@@ -763,7 +767,7 @@ private fun buildCardInlineSubViewIfActive(
                 )
                 val msg = if (saved) "已保存到所选位置" else "布局已锁定或目标已失效"
                 Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                onDismiss()
+                if (saved) onDismiss()
             },
             onConfirmDelete = {
                 executeCardMenuDestructiveAction(context, layoutActions, sourcePageId, item, CardDestructiveAction.DELETE, onDismiss)

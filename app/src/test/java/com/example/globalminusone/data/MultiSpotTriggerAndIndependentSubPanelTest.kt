@@ -111,11 +111,17 @@ class MultiSpotTriggerAndIndependentSubPanelTest {
         }
         assertNull(TriggerSpotOperations.addSpot(cur, createPresetTriggerSpot(TriggerSpotPreset.LEFT_SLIDE, 99) { "overflow" }))
 
-        // Removing back down to 1 plain SHARED_MAIN spot collapses triggerSpots smoothly.
+        // Removing secondary spot collapses back to single plain primary spot smoothly.
         var minimal = TriggerSpotOperations.addSpot(GlobalMinusOneState(), createPresetTriggerSpot(TriggerSpotPreset.BOTTOM_DRAWER, 1) { "b1" })!!
-        minimal = TriggerSpotOperations.removeSpot(minimal, PRIMARY_EDGE_SPOT_ID)!!
-        assertTrue(minimal.triggerSpots.isEmpty())
-        assertEquals(TriggerPosition.BOTTOM, minimal.triggerConfig.triggerPosition)
+        val afterRemoveSecondary = TriggerSpotOperations.removeSpot(minimal, "b1")!!
+        assertTrue(afterRemoveSecondary.triggerSpots.isEmpty())
+        assertEquals(TriggerPosition.LEFT, afterRemoveSecondary.triggerConfig.triggerPosition)
+
+        // Removing the default primary spot preserves the remaining custom spot's identity & name without silently collapsing it.
+        val customOnly = TriggerSpotOperations.removeSpot(minimal, PRIMARY_EDGE_SPOT_ID)!!
+        assertEquals(1, customOnly.triggerSpots.size)
+        assertEquals("b1", customOnly.triggerSpots.single().id)
+        assertEquals(TriggerPosition.BOTTOM, customOnly.triggerSpots.single().edge)
     }
 
     @Test

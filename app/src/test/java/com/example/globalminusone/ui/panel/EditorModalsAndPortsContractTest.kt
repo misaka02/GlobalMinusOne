@@ -11,7 +11,7 @@ import com.example.globalminusone.data.PageLayoutType
 import com.example.globalminusone.data.policy.WidgetBindingPolicy
 import com.example.globalminusone.ui.panel.cards.CardLayoutActions
 import com.example.globalminusone.ui.panel.cards.buildCardOptionsSheetModel
-import com.example.globalminusone.ui.panel.cards.resolveAnchorFraction
+import com.example.globalminusone.ui.panel.cards.translateAnchorToSafeArea
 import java.lang.reflect.Proxy
 import com.example.globalminusone.ui.panel.editor.HeldDragIntent
 import com.example.globalminusone.ui.panel.editor.parseExactInteger
@@ -75,9 +75,9 @@ class EditorModalsAndPortsContractTest {
         assertEquals(0f, scaleFiniteDistancePx(-5f, 2.0), 0f)
         assertEquals(25f, scaleFiniteDistancePx(10f, 2.5), 0.001f)
 
-        assertNull(resolveAnchorFraction(Rect(0f, Float.NaN, 20f, 40f), Rect(0f, 0f, 100f, 200f), 200f))
-        assertNull(resolveAnchorFraction(Rect(0f, 10f, 20f, 30f), Rect.Zero, Float.POSITIVE_INFINITY))
-        assertEquals(0.25f, resolveAnchorFraction(Rect(0f, 40f, 20f, 60f), Rect(0f, 0f, 100f, 200f), 200f)!!, 0.001f)
+        assertNull(translateAnchorToSafeArea(Rect(0f, Float.NaN, 20f, 40f), Rect(0f, 0f, 100f, 200f)))
+        assertNull(translateAnchorToSafeArea(Rect(0f, 10f, 20f, Float.POSITIVE_INFINITY), Rect.Zero))
+        assertEquals(Rect(0f, 40f, 20f, 60f), translateAnchorToSafeArea(Rect(0f, 40f, 20f, 60f), Rect(0f, 0f, 100f, 200f)))
 
         val intent = HeldDragIntent(slop = 10f)
         assertFalse(intent.move(Float.NaN, Float.POSITIVE_INFINITY))
@@ -132,7 +132,7 @@ class EditorModalsAndPortsContractTest {
             isEditMode = false,
             onEnterEdit = {},
             onTransfer = {},
-            onMoveLinearOrder = {},
+            onMoveLinearOrder = { true },
             onRename = {}
         )
         assertNotNull(lockedModel.statusNote)
@@ -162,7 +162,7 @@ class EditorModalsAndPortsContractTest {
             isEditMode = false,
             onEnterEdit = {},
             onTransfer = {},
-            onMoveLinearOrder = {},
+            onMoveLinearOrder = { true },
             onRename = {}
         )
         assertNull(unlockedModel.statusNote)

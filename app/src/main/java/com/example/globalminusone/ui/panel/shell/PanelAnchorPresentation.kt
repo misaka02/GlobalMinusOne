@@ -127,14 +127,13 @@ internal fun commitPanelGeometryUpdate(
     edited: ThemeConfig,
     isPhoneLandscape: Boolean,
     activeSession: ActivePanelSession = ActivePanelSession()
-) {
+): Boolean {
     val latest = repository.state.value
-    if (!latest.editMode || latest.advancedConfig.layoutLocked) return
+    if (!latest.editMode || latest.advancedConfig.layoutLocked) return false
     if (activeSubPanelId != null) {
-        repository.updateSubPanel(activeSubPanelId) { cur ->
+        return repository.updateSubPanel(activeSubPanelId) { cur ->
             applyGeometryToSubPanel(cur, edited, isPhoneLandscape)
         }
-        return
     }
     val spot = activeSession.spotId.takeIf { it.isNotBlank() }
         ?.let { id -> latest.triggerSpots.firstOrNull { it.id == id } }
@@ -145,7 +144,7 @@ internal fun commitPanelGeometryUpdate(
         panelVerticalPositionPercent = edited.panelVerticalPositionPercent,
         edgeMarginPercent = edited.edgeMarginPercent
     ).normalized()
-    if (spot != null && spot.bindingMode == TriggerSpotBindingMode.MAIN_WITH_OVERRIDE) {
+    return if (spot != null && spot.bindingMode == TriggerSpotBindingMode.MAIN_WITH_OVERRIDE) {
         repository.updateTriggerSpot(spot.id) { cur ->
             if (isPhoneLandscape) cur.copy(landscapeGeometryOverride = override)
             else cur.copy(geometryOverride = override)

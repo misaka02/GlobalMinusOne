@@ -169,7 +169,7 @@ internal fun ComponentEditContentSection(
             }
         }
         if (item.type == ComponentType.SHELL_COMMAND) {
-            ContentShellCommandBlock(item, draft, syncLive)
+            ContentShellCommandBlock(item, draft, syncLive, onTextEdit)
         }
         ContentPopoutStyleBlock(item, draft, syncLive)
         ContentTargetSpecificBlock(
@@ -218,7 +218,7 @@ private fun ContentTitleAndIconBlock(
                 } else {
                     TitleBarToggleInline(
                         checked = draft.showTitle,
-                        onCheckedChange = { draft.showTitle = it; syncLive() },
+                        onCheckedChange = { commitComponentLayoutEdit(draft, syncLive) { showTitle = it } },
                         onShowHint = onShowHint
                     )
                 }
@@ -364,9 +364,10 @@ private fun ContentNoteAndMarkdownBlock(
                     onFileTemplateChange = { draft.markdownFileTemplate = it; onTextEdit() },
                     onEntryTemplateChange = { draft.markdownEntryTemplate = it; onTextEdit() },
                     onClearBinding = {
-                        draft.markdownUri = ""
-                        if (com.example.globalminusone.data.policy.isValidMarkdownBindingUri(draft.intentUri)) draft.intentUri = ""
-                        syncLive()
+                        commitComponentLayoutEdit(draft, syncLive) {
+                            markdownUri = ""
+                            if (com.example.globalminusone.data.policy.isValidMarkdownBindingUri(intentUri)) intentUri = ""
+                        }
                     }
                 )
             }
@@ -378,16 +379,19 @@ private fun ContentNoteAndMarkdownBlock(
 private fun ContentShellCommandBlock(
     item: ComponentItem,
     draft: ComponentEditDraft,
-    syncLive: () -> Boolean
+    syncLive: () -> Boolean,
+    onTextEdit: () -> Unit
 ) {
     val colors = GmoTheme.colors
     val onShowHint = LocalInspectorHintHandler.current
     val currentSpec = ShellCommandSpec.fromComponent(item.copy(textContent = draft.textContent, intentUri = draft.intentUri))
     val highRisk = ShellCommandSpec.isHighRiskCommand(draft.textContent)
-    fun updateShellSpec(updated: ShellCommandSpec) {
-        draft.textContent = updated.command
-        draft.intentUri = updated.encodeToIntentUri()
-        syncLive()
+    fun updateShellSpecImmediate(updated: ShellCommandSpec, newTitle: String? = null) {
+        commitComponentLayoutEdit(draft, syncLive) {
+            if (newTitle != null) titleText = newTitle
+            textContent = updated.command
+            intentUri = updated.encodeToIntentUri()
+        }
     }
     val templateItems = remember {
         SHELL_COMMAND_TEMPLATES.map { tpl -> GmoPresetChipItem(tpl, tpl.title) }
@@ -409,14 +413,14 @@ private fun ContentShellCommandBlock(
                 items = templateItems,
                 selected = activeTemplate,
                 onSelect = { tpl ->
-                    draft.titleText = tpl.title
-                    updateShellSpec(
-                        currentSpec.copy(
+                    updateShellSpecImmediate(
+                        updated = currentSpec.copy(
                             command = tpl.command,
                             mode = tpl.mode,
                             requireConfirm = tpl.requireConfirm,
                             preferCompactTile = tpl.preferCompactTile
-                        )
+                        ),
+                        newTitle = tpl.title
                     )
                 },
                 onShowHint = onShowHint,
@@ -425,7 +429,7 @@ private fun ContentShellCommandBlock(
             GmoSegmentedControl(
                 options = modeOptions,
                 selected = currentSpec.mode,
-                onSelect = { updateShellSpec(currentSpec.copy(mode = it)) },
+                onSelect = { updateShellSpecImmediate(currentSpec.copy(mode = it)) },
                 onShowHint = onShowHint,
                 colors = colors
             )
@@ -438,7 +442,12 @@ private fun ContentShellCommandBlock(
             ) {
                 BasicTextField(
                     value = draft.textContent,
-                    onValueChange = { cmd -> updateShellSpec(currentSpec.copy(command = cmd.take(4096))) },
+                    onValueChange = { rawCmd ->
+                        val cmd = rawCmd.take(4096)
+                        draft.textContent = cmd
+                        draft.intentUri = currentSpec.copy(command = cmd).encodeToIntentUri()
+                        onTextEdit()
+                    },
                     modifier = Modifier.fillMaxWidth().padding(10.dp),
                     textStyle = TextStyle(color = colors.textPrimary, fontSize = 12.sp),
                     cursorBrush = SolidColor(colors.accent)
@@ -463,13 +472,13 @@ private fun ContentShellCommandBlock(
             InlinePropertySwitchRow(
                 label = "紧凑 1×1 图标卡展示",
                 checked = currentSpec.preferCompactTile,
-                onChange = { updateShellSpec(currentSpec.copy(preferCompactTile = it)) }
+                onChange = { updateShellSpecImmediate(currentSpec.copy(preferCompactTile = it)) }
             )
             InlinePropertySwitchRow(
                 label = "执行前确认弹窗",
                 checked = currentSpec.requireConfirm || highRisk,
                 enabled = !highRisk,
-                onChange = { updateShellSpec(currentSpec.copy(requireConfirm = it)) }
+                onChange = { updateShellSpecImmediate(currentSpec.copy(requireConfirm = it)) }
             )
             GmoHairlineDivider(colors = colors)
             Row(
@@ -481,7 +490,7 @@ private fun ContentShellCommandBlock(
                 GmoSegmentedControl(
                     options = timeoutOptions,
                     selected = currentSpec.timeoutSec,
-                    onSelect = { updateShellSpec(currentSpec.copy(timeoutSec = it)) },
+                    onSelect = { updateShellSpecImmediate(currentSpec.copy(timeoutSec = it)) },
                     modifier = Modifier.weight(1f),
                     colors = colors
                 )
@@ -506,9 +515,10 @@ private fun ContentPopoutStyleBlock(
     if (showPodStyleDialog) {
         FloatingPodStyleDialog(item = draftPreviewItem, onDismiss = { showPodStyleDialog = false }) { updatedStyle ->
             val mutated = withFloatingPodStyle(draftPreviewItem, updatedStyle)
-            draft.intentUri = mutated.intentUri
-            draft.markdownUri = mutated.markdownUri
-            syncLive().also { if (it) showPodStyleDialog = false }
+            commitComponentLayoutEdit(draft, syncLive) {
+                intentUri = mutated.intentUri
+                markdownUri = mutated.markdownUri
+            }.also { if (it) showPodStyleDialog = false }
         }
     }
     Row(
@@ -649,7 +659,7 @@ private fun AppLaunchModeRow(
             GmoSegmentedControl(
                 options = options,
                 selected = draft.appLaunchMode,
-                onSelect = { draft.appLaunchMode = it; syncLive() },
+                onSelect = { commitComponentLayoutEdit(draft, syncLive) { appLaunchMode = it } },
                 onShowHint = LocalInspectorHintHandler.current
             )
         }
@@ -671,8 +681,9 @@ private fun ContentKeyboardLauncherBlock(
         } else base
     }
     fun updateKbdSpec(next: AppKeyboardLauncherSpec) {
-        draft.intentUri = mergeFloatingPodStyleParams(next.encodeToIntentUri(), draft.intentUri)
-        syncLive()
+        commitComponentLayoutEdit(draft, syncLive) {
+            intentUri = mergeFloatingPodStyleParams(next.encodeToIntentUri(), intentUri)
+        }
     }
     val layoutOptions = remember {
         KeyboardCardLayout.entries.map { GmoSegmentOption(it, it.label) }
@@ -757,9 +768,10 @@ internal fun ComponentEditGeometrySection(
         }
         if (autoHeightSupported) {
             PropertySwitch("按内容自动高度", draft.autoHeight) {
-                draft.autoHeight = it
-                if (it) draft.gridSpanY = 0
-                syncLive()
+                commitComponentLayoutEdit(draft, syncLive) {
+                    autoHeight = it
+                    if (it) gridSpanY = 0
+                }
             }
         }
         FreeCardBoundsEditorBlock(
@@ -782,153 +794,13 @@ internal fun ComponentEditAppearanceSection(
     palette: PanelPalette,
     syncLive: () -> Boolean
 ) {
-    val colors = GmoTheme.colors
-    val onShowHint = LocalInspectorHintHandler.current
     var showRotation by remember(draft) { mutableStateOf(false) }
     var exactTarget by remember(draft) { mutableStateOf<AppearanceExactInputTarget?>(null) }
 
-    val effectiveGlobalAlpha = if (palette.themeConfig.cardBackground) palette.themeConfig.cardBgAlphaPercent else 0
-    val effectiveBgAlpha = if (draft.bgAlphaPercent >= 0) draft.bgAlphaPercent else effectiveGlobalAlpha
-    val effectiveTextAlpha = if (draft.textAlphaPercent >= 0) draft.textAlphaPercent else palette.themeConfig.textAlphaPercent
-    val effectiveCorner = if (draft.cornerRadius >= 0) draft.cornerRadius else palette.themeConfig.cardCornerRadiusDp
-
-    val textColorItems = remember {
-        listOf(
-            GmoPresetChipItem<Long?>(null, "跟随全局"),
-            GmoPresetChipItem<Long?>(0xFF1F2329L, "深炭黑", Color(0xFF1F2329)),
-            GmoPresetChipItem<Long?>(0xFFFFFFFFL, "纯白", Color(0xFFFFFFFF)),
-            GmoPresetChipItem<Long?>(0xFFD0D5DDL, "柔灰白", Color(0xFFD0D5DD)),
-            GmoPresetChipItem<Long?>(0xFF2196F3L, "科技蓝", Color(0xFF2196F3)),
-            GmoPresetChipItem<Long?>(0xFFF59E0BL, "琥珀金", Color(0xFFF59E0B))
-        )
-    }
-
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            GmoSectionCaption(title = "卡片背景")
-            GmoSectionCard {
-                Box(modifier = Modifier.fillMaxWidth().gmoDragPeekChromeFade()) {
-                    com.example.globalminusone.ui.CardBgColorPicker(
-                        selectedHex = draft.selectedBgColor,
-                        accent = colors.accent,
-                        trackColor = colors.surfaceWell,
-                        textPrimary = colors.textPrimary,
-                        textSecondary = colors.textSecondary,
-                        allowFollowGlobal = true,
-                        onSelect = { hex ->
-                            draft.selectedBgColor = hex
-                            val nextAlpha = com.example.globalminusone.data.policy.resolvePerCardBgSelectionAlpha(
-                                selectedBgColor = hex,
-                                currentItemBgAlphaPercent = draft.bgAlphaPercent,
-                                theme = palette.themeConfig
-                            )
-                            if (nextAlpha != draft.bgAlphaPercent) {
-                                draft.bgAlphaPercent = nextAlpha
-                            }
-                            syncLive()
-                        }
-                    )
-                }
-                GmoHairlineDivider(colors = colors)
-                GmoSlimSliderRow(
-                    label = "背景不透明度",
-                    sliderId = "card_bg_alpha",
-                    value = effectiveBgAlpha.toFloat(),
-                    valueRange = 0f..100f,
-                    valueText = if (draft.bgAlphaPercent >= 0) "${draft.bgAlphaPercent}%" else "全局 ${effectiveGlobalAlpha}%",
-                    onValueChange = { draft.bgAlphaPercent = it.roundToInt().coerceIn(0, 100); syncLive() },
-                    onValueClick = {
-                        exactTarget = AppearanceExactInputTarget("背景不透明度 (%)", effectiveBgAlpha, 0, 100) { v ->
-                            draft.bgAlphaPercent = v; syncLive()
-                        }
-                    },
-                    onReset = if (draft.bgAlphaPercent >= 0) {
-                        { draft.bgAlphaPercent = -1; syncLive() }
-                    } else null,
-                    onShowHint = onShowHint,
-                    colors = colors
-                )
-            }
-        }
-
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            GmoSectionCaption(title = "文字与圆角")
-            GmoSectionCard {
-                GmoHorizontalPresetRail(
-                    items = textColorItems,
-                    selected = draft.selectedTextColor,
-                    onSelect = { draft.selectedTextColor = it; syncLive() },
-                    onShowHint = onShowHint,
-                    colors = colors
-                )
-                GmoHairlineDivider(colors = colors)
-                GmoSlimSliderRow(
-                    label = "文字不透明度",
-                    sliderId = "card_text_alpha",
-                    value = effectiveTextAlpha.toFloat(),
-                    valueRange = 10f..100f,
-                    valueText = if (draft.textAlphaPercent >= 0) "${draft.textAlphaPercent}%" else "全局 ${palette.themeConfig.textAlphaPercent}%",
-                    onValueChange = { draft.textAlphaPercent = it.roundToInt().coerceIn(10, 100); syncLive() },
-                    onValueClick = {
-                        exactTarget = AppearanceExactInputTarget("文字不透明度 (%)", effectiveTextAlpha, 10, 100) { v ->
-                            draft.textAlphaPercent = v; syncLive()
-                        }
-                    },
-                    onReset = if (draft.textAlphaPercent >= 0) {
-                        { draft.textAlphaPercent = -1; syncLive() }
-                    } else null,
-                    onShowHint = onShowHint,
-                    colors = colors
-                )
-                GmoSlimSliderRow(
-                    label = "卡片圆角",
-                    sliderId = "card_corner_radius",
-                    value = effectiveCorner.toFloat(),
-                    valueRange = 0f..50f,
-                    valueText = if (draft.cornerRadius >= 0) "${draft.cornerRadius}dp" else "全局 ${palette.themeConfig.cardCornerRadiusDp}dp",
-                    onValueChange = { draft.cornerRadius = it.roundToInt().coerceIn(0, 50); syncLive() },
-                    onValueClick = {
-                        exactTarget = AppearanceExactInputTarget("卡片圆角 (dp)", effectiveCorner, 0, 50) { v ->
-                            draft.cornerRadius = v; syncLive()
-                        }
-                    },
-                    onReset = if (draft.cornerRadius >= 0) {
-                        { draft.cornerRadius = -1; syncLive() }
-                    } else null,
-                    onShowHint = onShowHint,
-                    colors = colors
-                )
-            }
-        }
-
-        GmoCollapsibleSummaryCard(
-            title = "旋转角度",
-            summary = formatComponentRotationSummary(draft.rotation),
-            expanded = showRotation,
-            onToggleExpanded = { showRotation = !showRotation },
-            hint = "展开微调卡片顺时针旋转角度 (0°–360°)",
-            onShowHint = onShowHint,
-            colors = colors
-        ) {
-            GmoSlimSliderRow(
-                label = "旋转角度",
-                sliderId = "card_rotation_deg",
-                value = draft.rotation.toFloat(),
-                valueRange = 0f..360f,
-                valueText = "${draft.rotation}°",
-                onValueChange = { draft.rotation = it.roundToInt().coerceIn(0, 360); syncLive() },
-                onValueClick = {
-                    exactTarget = AppearanceExactInputTarget("旋转角度 (°)", draft.rotation, 0, 360) { v ->
-                        draft.rotation = v; syncLive()
-                    }
-                },
-                onReset = if (draft.rotation != 0) {
-                    { draft.rotation = 0; syncLive() }
-                } else null,
-                onShowHint = onShowHint,
-                colors = colors
-            )
-        }
+        AppearanceBackgroundCard(draft, palette, syncLive) { exactTarget = it }
+        AppearanceTextAndCornerCard(draft, palette, syncLive) { exactTarget = it }
+        AppearanceRotationCard(draft, showRotation, { showRotation = !showRotation }, syncLive) { exactTarget = it }
     }
 
     exactTarget?.let { target ->
@@ -944,6 +816,199 @@ internal fun ComponentEditAppearanceSection(
 }
 
 @Composable
+private fun AppearanceDraftSliderRow(
+    label: String,
+    sliderId: String,
+    effectiveValue: Int,
+    minVal: Int,
+    maxVal: Int,
+    valueText: String,
+    exactLabel: String,
+    canReset: Boolean,
+    resetValue: Int,
+    draft: ComponentEditDraft,
+    syncLive: () -> Boolean,
+    onRequestExact: (AppearanceExactInputTarget) -> Unit,
+    assignValue: ComponentEditDraft.(Int) -> Unit
+) {
+    GmoSlimSliderRow(
+        label = label,
+        sliderId = sliderId,
+        value = effectiveValue.toFloat(),
+        valueRange = minVal.toFloat()..maxVal.toFloat(),
+        valueText = valueText,
+        onValueChange = { raw ->
+            if (raw.isFinite()) {
+                commitComponentLayoutEdit(draft, syncLive) { assignValue(raw.roundToInt().coerceIn(minVal, maxVal)) }
+            }
+        },
+        onValueClick = {
+            onRequestExact(AppearanceExactInputTarget(exactLabel, effectiveValue, minVal, maxVal) { v ->
+                commitComponentLayoutEdit(draft, syncLive) { assignValue(v) }
+            })
+        },
+        onReset = if (canReset) ({ commitComponentLayoutEdit(draft, syncLive) { assignValue(resetValue) }; Unit }) else null,
+        onShowHint = LocalInspectorHintHandler.current,
+        colors = GmoTheme.colors
+    )
+}
+
+@Composable
+private fun AppearanceBackgroundCard(
+    draft: ComponentEditDraft,
+    palette: PanelPalette,
+    syncLive: () -> Boolean,
+    onRequestExact: (AppearanceExactInputTarget) -> Unit
+) {
+    val colors = GmoTheme.colors
+    val effectiveGlobalAlpha = if (palette.themeConfig.cardBackground) palette.themeConfig.cardBgAlphaPercent else 0
+    val effectiveBgAlpha = if (draft.bgAlphaPercent >= 0) draft.bgAlphaPercent else effectiveGlobalAlpha
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GmoSectionCaption(title = "卡片背景")
+        GmoSectionCard {
+            Box(modifier = Modifier.fillMaxWidth().gmoDragPeekChromeFade()) {
+                com.example.globalminusone.ui.CardBgColorPicker(
+                    selectedHex = draft.selectedBgColor,
+                    accent = colors.accent,
+                    trackColor = colors.surfaceWell,
+                    textPrimary = colors.textPrimary,
+                    textSecondary = colors.textSecondary,
+                    allowFollowGlobal = true,
+                    onSelect = { hex ->
+                        commitComponentLayoutEdit(draft, syncLive) {
+                            selectedBgColor = hex
+                            val nextAlpha = com.example.globalminusone.data.policy.resolvePerCardBgSelectionAlpha(
+                                selectedBgColor = hex,
+                                currentItemBgAlphaPercent = bgAlphaPercent,
+                                theme = palette.themeConfig
+                            )
+                            if (nextAlpha != bgAlphaPercent) bgAlphaPercent = nextAlpha
+                        }
+                    }
+                )
+            }
+            GmoHairlineDivider(colors = colors)
+            AppearanceDraftSliderRow(
+                label = "背景不透明度",
+                sliderId = "card_bg_alpha",
+                effectiveValue = effectiveBgAlpha,
+                minVal = 0,
+                maxVal = 100,
+                valueText = if (draft.bgAlphaPercent >= 0) "${draft.bgAlphaPercent}%" else "全局 ${effectiveGlobalAlpha}%",
+                exactLabel = "背景不透明度 (%)",
+                canReset = draft.bgAlphaPercent >= 0,
+                resetValue = -1,
+                draft = draft,
+                syncLive = syncLive,
+                onRequestExact = onRequestExact,
+                assignValue = { bgAlphaPercent = it }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppearanceTextAndCornerCard(
+    draft: ComponentEditDraft,
+    palette: PanelPalette,
+    syncLive: () -> Boolean,
+    onRequestExact: (AppearanceExactInputTarget) -> Unit
+) {
+    val colors = GmoTheme.colors
+    val onShowHint = LocalInspectorHintHandler.current
+    val effectiveTextAlpha = if (draft.textAlphaPercent >= 0) draft.textAlphaPercent else palette.themeConfig.textAlphaPercent
+    val effectiveCorner = if (draft.cornerRadius >= 0) draft.cornerRadius else palette.themeConfig.cardCornerRadiusDp
+    val textColorItems = remember {
+        listOf(
+            GmoPresetChipItem<Long?>(null, "跟随全局"),
+            GmoPresetChipItem<Long?>(0xFF1F2329L, "深炭黑", Color(0xFF1F2329)),
+            GmoPresetChipItem<Long?>(0xFFFFFFFFL, "纯白", Color(0xFFFFFFFF)),
+            GmoPresetChipItem<Long?>(0xFFD0D5DDL, "柔灰白", Color(0xFFD0D5DD)),
+            GmoPresetChipItem<Long?>(0xFF2196F3L, "科技蓝", Color(0xFF2196F3)),
+            GmoPresetChipItem<Long?>(0xFFF59E0BL, "琥珀金", Color(0xFFF59E0B))
+        )
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        GmoSectionCaption(title = "文字与圆角")
+        GmoSectionCard {
+            GmoHorizontalPresetRail(
+                items = textColorItems,
+                selected = draft.selectedTextColor,
+                onSelect = { commitComponentLayoutEdit(draft, syncLive) { selectedTextColor = it } },
+                onShowHint = onShowHint,
+                colors = colors
+            )
+            GmoHairlineDivider(colors = colors)
+            AppearanceDraftSliderRow(
+                label = "文字不透明度",
+                sliderId = "card_text_alpha",
+                effectiveValue = effectiveTextAlpha,
+                minVal = 10,
+                maxVal = 100,
+                valueText = if (draft.textAlphaPercent >= 0) "${draft.textAlphaPercent}%" else "全局 ${palette.themeConfig.textAlphaPercent}%",
+                exactLabel = "文字不透明度 (%)",
+                canReset = draft.textAlphaPercent >= 0,
+                resetValue = -1,
+                draft = draft,
+                syncLive = syncLive,
+                onRequestExact = onRequestExact,
+                assignValue = { textAlphaPercent = it }
+            )
+            AppearanceDraftSliderRow(
+                label = "卡片圆角",
+                sliderId = "card_corner_radius",
+                effectiveValue = effectiveCorner,
+                minVal = 0,
+                maxVal = 50,
+                valueText = if (draft.cornerRadius >= 0) "${draft.cornerRadius}dp" else "全局 ${palette.themeConfig.cardCornerRadiusDp}dp",
+                exactLabel = "卡片圆角 (dp)",
+                canReset = draft.cornerRadius >= 0,
+                resetValue = -1,
+                draft = draft,
+                syncLive = syncLive,
+                onRequestExact = onRequestExact,
+                assignValue = { cornerRadius = it }
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppearanceRotationCard(
+    draft: ComponentEditDraft,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    syncLive: () -> Boolean,
+    onRequestExact: (AppearanceExactInputTarget) -> Unit
+) {
+    GmoCollapsibleSummaryCard(
+        title = "旋转角度",
+        summary = formatComponentRotationSummary(draft.rotation),
+        expanded = expanded,
+        onToggleExpanded = onToggleExpanded,
+        hint = "展开微调卡片顺时针旋转角度 (0°–360°)",
+        onShowHint = LocalInspectorHintHandler.current,
+        colors = GmoTheme.colors
+    ) {
+        AppearanceDraftSliderRow(
+            label = "旋转角度",
+            sliderId = "card_rotation_deg",
+            effectiveValue = draft.rotation,
+            minVal = 0,
+            maxVal = 360,
+            valueText = "${draft.rotation}°",
+            exactLabel = "旋转角度 (°)",
+            canReset = draft.rotation != 0,
+            resetValue = 0,
+            draft = draft,
+            syncLive = syncLive,
+            onRequestExact = onRequestExact,
+            assignValue = { rotation = it }
+        )
+    }
+}
+
+@Composable
 internal fun ComponentEditContainerSection(
     item: ComponentItem,
     draft: ComponentEditDraft,
@@ -951,15 +1016,19 @@ internal fun ComponentEditContainerSection(
     resolvedPageIndex: Int,
     liveChildren: List<ComponentItem>,
     repository: MinusOneRepository,
-    syncLive: () -> Boolean
+    syncLive: () -> Boolean,
+    flushBeforeCompact: () -> Boolean = { true },
+    onChildrenCompacted: () -> Unit = {}
 ) {
     val colors = GmoTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (item.type == ComponentType.CONTAINER_BOX) {
-            PropertySwitch("紧凑容器", draft.containerCompact) { draft.containerCompact = it; syncLive() }
+            PropertySwitch("紧凑容器", draft.containerCompact) {
+                commitComponentLayoutEdit(draft, syncLive) { containerCompact = it }
+            }
         }
         ContainerLayoutModeCard(draft.containerLayout) {
-            draft.containerLayout = it; syncLive()
+            commitComponentLayoutEdit(draft, syncLive) { containerLayout = it }
         }
         if (draft.containerLayout == ContainerLayoutType.GRID) {
             ContainerGridLayoutBlock(
@@ -969,7 +1038,9 @@ internal fun ComponentEditContainerSection(
                 resolvedPageIndex = resolvedPageIndex,
                 liveChildren = liveChildren,
                 repository = repository,
-                syncLive = syncLive
+                syncLive = syncLive,
+                flushBeforeCompact = flushBeforeCompact,
+                onChildrenCompacted = onChildrenCompacted
             )
         } else {
             GmoSectionCard {

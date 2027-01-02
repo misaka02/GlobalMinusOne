@@ -63,6 +63,9 @@ internal fun resolveScrollableDialogChromeThresholdDp(fontScale: Float = 1f): Fl
     return PANEL_DIALOG_SCROLLABLE_CHROME_THRESHOLD_DP * (1f + (safeScale - 1f) * 0.75f)
 }
 
+internal const val WORKSPACE_DIALOG_PINNED_HEADER_BASE_CHROME_DP: Float = 260f
+internal const val WORKSPACE_DIALOG_PINNED_HEADER_MIN_BODY_DP: Float = 160f
+
 internal fun shouldUseScrollableDialogChrome(
     dialogHeightDp: Float,
     fontScale: Float = 1f
@@ -70,6 +73,25 @@ internal fun shouldUseScrollableDialogChrome(
     dialogHeightDp.isFinite() &&
         dialogHeightDp > 0f &&
         dialogHeightDp < resolveScrollableDialogChromeThresholdDp(fontScale)
+
+/**
+ * Decides whether [WorkspaceDialogFrame] should degrade from a fixed-header + inner-scroll layout
+ * to whole-card scrolling. When [hasPinnedHeader] is true, reserves room for the pinned preview/tab
+ * chrome plus at least [WORKSPACE_DIALOG_PINNED_HEADER_MIN_BODY_DP] of editable body height so
+ * landscape, 2.0x font scale, or open IME never crushes the body to 0dp or clips footer buttons.
+ */
+internal fun shouldUseScrollableWorkspaceDialogChrome(
+    dialogHeightDp: Float,
+    fontScale: Float = 1f,
+    hasPinnedHeader: Boolean = false
+): Boolean {
+    if (!dialogHeightDp.isFinite() || dialogHeightDp <= 0f) return false
+    if (!hasPinnedHeader) return shouldUseScrollableDialogChrome(dialogHeightDp, fontScale)
+    val safeScale = if (fontScale.isFinite()) fontScale.coerceIn(1f, 2.5f) else 1f
+    val requiredHeightDp = WORKSPACE_DIALOG_PINNED_HEADER_BASE_CHROME_DP * (1f + (safeScale - 1f) * 0.65f) +
+        WORKSPACE_DIALOG_PINNED_HEADER_MIN_BODY_DP
+    return dialogHeightDp < requiredHeightDp
+}
 
 /**
  * Computes safe maximum dialog height for settings [WorkspaceDialogFrame] inside the remaining

@@ -72,6 +72,12 @@ data class DuplicateFileGroup(
     val wastedBytes: Long get() = if (entries.size <= 1) 0L else sizeBytes * (entries.size - 1)
 }
 
+data class DuplicateScanResult(
+    val groups: List<DuplicateFileGroup>,
+    val truncated: Boolean = false,
+    val truncationReasons: List<String> = emptyList()
+)
+
 @ConsistentCopyVisibility
 data class FileSearchCursor internal constructor(
     internal val rootKey: String,

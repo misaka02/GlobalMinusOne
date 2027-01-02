@@ -177,7 +177,10 @@ internal object CompanionBackupRegistry {
         val sp = AppPrefs.open(context, AppPrefs.AI_SESSIONS)
         return sp.edit()
             .putString(KEY_AI_SESSIONS_JSON, raw)
-            .apply { if (firstId.isNotBlank()) putString(KEY_AI_ACTIVE_SESSION_ID, firstId) }
+            .apply {
+                if (firstId.isNotBlank()) putString(KEY_AI_ACTIVE_SESSION_ID, firstId)
+                else remove(KEY_AI_ACTIVE_SESSION_ID)
+            }
             .commit()
     }
 

@@ -356,6 +356,12 @@ internal fun BrightnessBarContent(
         brightness = percent?.toFloat() ?: 0f
         lastAppliedPercent = percent ?: -1
     }
+    fun cancelBrightnessDrag() {
+        commitSync.resetExternal()
+        syncFromExternal()
+        currentOnAdjusting(false)
+        control.refreshBrightness()
+    }
     LaunchedEffect(actual) {
         if (commitSync.shouldAcceptExternalUpdate(actual.percent)) {
             syncFromExternal(actual.percent)
@@ -382,10 +388,7 @@ internal fun BrightnessBarContent(
     LaunchedEffect(brightnessInteraction) {
         brightnessInteraction.interactions.collect { interaction ->
             if (interaction is DragInteraction.Cancel) {
-                commitSync.resetExternal()
-                syncFromExternal()
-                currentOnAdjusting(false)
-                control.refreshBrightness()
+                cancelBrightnessDrag()
             }
         }
     }
@@ -554,6 +557,7 @@ internal fun BrightnessBarContent(
                     }
                 }
             },
+            onValueChangeCancelled = ::cancelBrightnessDrag,
             orientation = orientation
     )
 }
@@ -654,6 +658,7 @@ internal fun VolumeBarContent(
     var volume by remember { mutableFloatStateOf(0f) }
     val commitSync = remember { SliderCommitSyncController() }
     var lastAppliedPercent by remember { mutableIntStateOf(-1) }
+    var lastExternalPercent by remember { mutableStateOf<Int?>(null) }
     var readJob by remember { mutableStateOf<Job?>(null) }
     val volumeInteraction = remember { MutableInteractionSource() }
 
@@ -666,25 +671,18 @@ internal fun VolumeBarContent(
         cancelPendingRead()
         readJob = scope.launch {
             val current = withContext(Dispatchers.IO) { control.getMediaVolumePercent() }
-            if (commitSync.shouldSyncExternal) {
+            if (commitSync.shouldAcceptExternalUpdate(current)) {
                 volume = current.toFloat()
                 lastAppliedPercent = current
+                lastExternalPercent = current
             }
         }
     }
 
-    LaunchedEffect(commitSync.activeCommitGeneration) {
-        val pendingGen = commitSync.activeCommitGeneration ?: return@LaunchedEffect
-        delay(VOLUME_COMMIT_TIMEOUT_MS)
-        if (commitSync.timeoutCommit(pendingGen)) {
-            AppRuntimeLogStore.warn(
-                RuntimeLogCategory.OVERLAY,
-                "VOLUME_COMMIT_TIMEOUT",
-                "音量异步提交超时未回调(${VOLUME_COMMIT_TIMEOUT_MS}ms)，已自动释放外部同步锁"
-            )
-            readCurrentVolume()
-        }
-    }
+    VolumeCommitWatchers(
+        commitSync = commitSync,
+        onTimeout = ::readCurrentVolume
+    )
 
     VolumeBarLifecycleSync(
         context = context,
@@ -718,27 +716,61 @@ internal fun VolumeBarContent(
         onValueChangeFinished = {
             cancelPendingRead()
             val finalPercent = volume.roundToInt().coerceIn(0, 100)
+            val staleExternal = lastExternalPercent
             lastAppliedPercent = finalPercent
-            val expectedGen = commitSync.finishDrag()
-            if (expectedGen != null) {
-                control.commitMediaVolumePercentAsync(finalPercent) { result ->
-                    runOnSliderMainThread {
-                        if (commitSync.completeCommit(expectedGen)) {
-                            volume = result.actualPercent.toFloat()
-                            lastAppliedPercent = result.actualPercent
-                            if (!result.succeeded && result.reason.isNotBlank()) {
-                                Toast.makeText(context, result.reason, Toast.LENGTH_SHORT).show()
-                            }
-                        }
+            val expectedGen = commitSync.finishDrag() ?: return@SystemSliderRow
+            control.commitMediaVolumePercentAsync(finalPercent) { result ->
+                runOnSliderMainThread {
+                    val committed = result.actualPercent.coerceIn(0, 100)
+                    val completed = commitSync.completeCommit(
+                        expectedGeneration = expectedGen,
+                        confirmedPercent = if (result.succeeded) committed else null,
+                        staleExternalPercent = if (result.succeeded) staleExternal else null
+                    )
+                    if (!completed) return@runOnSliderMainThread
+                    volume = committed.toFloat()
+                    lastAppliedPercent = committed
+                    if (result.succeeded) lastExternalPercent = committed
+                    if (!result.succeeded && result.reason.isNotBlank()) {
+                        Toast.makeText(context, result.reason, Toast.LENGTH_SHORT).show()
                     }
                 }
             }
+        },
+        onValueChangeCancelled = {
+            commitSync.resetExternal()
+            readCurrentVolume()
         },
         orientation = orientation
     )
 }
 
-private class SliderScrubSession(
+@Composable
+private fun VolumeCommitWatchers(
+    commitSync: SliderCommitSyncController,
+    onTimeout: () -> Unit
+) {
+    val latestOnTimeout by rememberUpdatedState(onTimeout)
+    LaunchedEffect(commitSync.settleGuardGeneration) {
+        val settleGen = commitSync.settleGuardGeneration ?: return@LaunchedEffect
+        delay(SLIDER_POST_COMMIT_SETTLE_MS)
+        commitSync.clearSettlementGuard(settleGen)
+    }
+    LaunchedEffect(commitSync.activeCommitGeneration) {
+        val pendingGen = commitSync.activeCommitGeneration ?: return@LaunchedEffect
+        delay(VOLUME_COMMIT_TIMEOUT_MS)
+        if (commitSync.timeoutCommit(pendingGen)) {
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.OVERLAY,
+                "VOLUME_COMMIT_TIMEOUT",
+                "音量异步提交超时未回调(${VOLUME_COMMIT_TIMEOUT_MS}ms)，已自动释放外部同步锁"
+            )
+            latestOnTimeout()
+        }
+    }
+}
+
+internal class SliderScrubSession(
     private val axis: PanelGestureAxis,
     private val ownership: com.example.globalminusone.ui.panel.gesture.PanelGestureOwnership,
     private val sliderOwner: Any,
@@ -746,6 +778,7 @@ private class SliderScrubSession(
     private val percentAt: (Offset) -> Float,
     private val onChange: (Float) -> Unit,
     private val onFinished: () -> Unit,
+    private val onCancelled: () -> Unit = {},
     private val onDragActiveChange: (Boolean) -> Unit = {}
 ) {
     private var activeDrag: DragInteraction.Start? = null
@@ -807,9 +840,13 @@ private class SliderScrubSession(
 
     fun cleanup() {
         ownership.release(sliderOwner)
-        activeDrag?.let { interactionSource.tryEmit(DragInteraction.Cancel(it)) }
+        val pendingDrag = activeDrag
         activeDrag = null
         onDragActiveChange(false)
+        if (pendingDrag != null) {
+            interactionSource.tryEmit(DragInteraction.Cancel(pendingDrag))
+            onCancelled()
+        }
     }
 }
 
@@ -861,12 +898,14 @@ private fun Modifier.systemSliderScrubInput(
     percentAt: (Offset) -> Float,
     onChange: (Float) -> Unit,
     onFinished: () -> Unit,
+    onCancelled: () -> Unit = {},
     onDragActiveChange: (Boolean) -> Unit = {}
 ): Modifier {
     if (!enabled) return this
     val latestPercentAt by rememberUpdatedState(percentAt)
     val latestOnChange by rememberUpdatedState(onChange)
     val latestOnFinished by rememberUpdatedState(onFinished)
+    val latestOnCancelled by rememberUpdatedState(onCancelled)
     val latestOnDragActive by rememberUpdatedState(onDragActiveChange)
     val axis = if (isVertical) PanelGestureAxis.Vertical else PanelGestureAxis.Horizontal
     return pointerInput(title, isVertical, ownership, sliderOwner) {
@@ -879,6 +918,7 @@ private fun Modifier.systemSliderScrubInput(
                 percentAt = { latestPercentAt(it) },
                 onChange = { latestOnChange(it) },
                 onFinished = { latestOnFinished() },
+                onCancelled = { latestOnCancelled() },
                 onDragActiveChange = { latestOnDragActive(it) }
             )
             trackSliderScrubGesture(isVertical, minScrubSlopPx, scrubSlopTouchSlopFactor, session)
@@ -894,6 +934,7 @@ private fun SystemSliderRow(
     interactionSource: MutableInteractionSource,
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: () -> Unit,
+    onValueChangeCancelled: () -> Unit = {},
     orientation: ComponentOrientation = ComponentOrientation.AUTO,
     onIconClick: (() -> Unit)? = null
 ) {
@@ -905,6 +946,7 @@ private fun SystemSliderRow(
     val latestValue by rememberUpdatedState(safeValue)
     val latestOnChange by rememberUpdatedState(onValueChange)
     val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
+    val latestOnCancelled by rememberUpdatedState(onValueChangeCancelled)
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val isVertical = when (orientation) {
@@ -915,7 +957,7 @@ private fun SystemSliderRow(
         if (isVertical) {
             VerticalSystemSliderPill(
                 icon, title, safeValue, isEditMode, interactionSource,
-                latestOnChange, latestOnFinished, onIconClick
+                latestOnChange, latestOnFinished, latestOnCancelled, onIconClick
             )
             return@BoxWithConstraints
         }
@@ -998,6 +1040,7 @@ private fun SystemSliderRow(
                         percentAt = { pos -> resolveHorizontalSliderPercent(pos.x, trackWidthPx, thumbRadiusPx, fallback = latestValue) },
                         onChange = latestOnChange,
                         onFinished = latestOnFinished,
+                        onCancelled = latestOnCancelled,
                         onDragActiveChange = { scrubbing = it }
                     ),
                 contentAlignment = Alignment.Center
@@ -1060,6 +1103,7 @@ private fun VerticalSystemSliderPill(
     interactionSource: MutableInteractionSource,
     onValueChange: (Float) -> Unit,
     onValueChangeFinished: () -> Unit,
+    onValueChangeCancelled: () -> Unit = {},
     onIconClick: (() -> Unit)? = null
 ) {
     val cardColors = LocalCardColors.current
@@ -1068,6 +1112,7 @@ private fun VerticalSystemSliderPill(
     val latestValue by rememberUpdatedState(safeValue)
     val latestOnChange by rememberUpdatedState(onValueChange)
     val latestOnFinished by rememberUpdatedState(onValueChangeFinished)
+    val latestOnCancelled by rememberUpdatedState(onValueChangeCancelled)
     val fraction = (safeValue / 100f).coerceIn(0f, 1f)
 
     val ownership = LocalPanelGestureOwnership.current
@@ -1130,6 +1175,7 @@ private fun VerticalSystemSliderPill(
                             },
                             onChange = latestOnChange,
                             onFinished = latestOnFinished,
+                            onCancelled = latestOnCancelled,
                             onDragActiveChange = { scrubbing = it }
                         ),
                     contentAlignment = Alignment.Center
@@ -1228,7 +1274,8 @@ private fun VerticalSystemSliderPill(
                     scrubSlopTouchSlopFactor = 1f,
                     percentAt = { pos -> resolveVerticalSliderPercent(pos.y, trackHeightPx, fallback = latestValue) },
                     onChange = latestOnChange,
-                    onFinished = latestOnFinished
+                    onFinished = latestOnFinished,
+                    onCancelled = latestOnCancelled
                 ),
             contentAlignment = Alignment.Center
         ) {

@@ -71,6 +71,8 @@ internal class AppOverlayHostBridge(
                     onSettleDragClose = spec.onSettleDragClose,
                     openSessionToken = spec.openSessionTokenProvider(),
                     triggerZoneRequestToken = spec.triggerZoneRequestTokenProvider(),
+                    triggerZoneTargetSpotId = spec.triggerZoneTargetSpotIdProvider(),
+                    onConsumeTriggerZoneRequest = spec.onConsumeTriggerZoneRequest,
                     onOpenEmbeddedApplication = { target ->
                         spec.onOpenEmbeddedApplication(target.component, target.label)
                     },

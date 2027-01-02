@@ -107,8 +107,8 @@ class ComponentGridOperationsTest {
         assertSame(container, ComponentGridOperations.compactContainerGridPlacements(container, 320f, 8f, 4, 1f, 32, 0))
         val repository = MinusOneRepository(preferences(GlobalMinusOneState(pages = listOf(page.copy(components = listOf(container))))))
         val before = repository.state.value
-        assertTrue(repository.placeComponentInPageGrid(0, "missing", 2, 3))
-        assertTrue(repository.placeActionInContainerGrid(0, "inner", "missing", 2, 3, 4))
+        assertFalse(repository.placeComponentInPageGrid(0, "missing", 2, 3))
+        assertFalse(repository.placeActionInContainerGrid(0, "inner", "missing", 2, 3, 4))
         assertEquals(before, repository.state.value)
     }
 

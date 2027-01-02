@@ -46,7 +46,13 @@ internal fun AiModelPriceFields(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val liveStatus by AiLivePricingStore.status.collectAsState()
-    LaunchedEffect(context) { withContext(Dispatchers.IO) { AiLivePricingStore.ensureLoaded(context) } }
+    LaunchedEffect(context) {
+        runCatchingCancellable {
+            withContext(Dispatchers.IO) { AiLivePricingStore.ensureLoaded(context) }
+        }.onFailure { err ->
+            AppRuntimeLogStore.warn(RuntimeLogCategory.AI_AGENT, "AI_LIVE_PRICE_LOAD_FAIL", err.message.orEmpty().take(100))
+        }
+    }
     val targetModel = resolveDraftTargetModel(draft)
     val refRate = remember(targetModel, liveStatus.updatedAtMs, liveStatus.modelCount) {
         AiPricingCatalog.resolveRate(null, targetModel)
@@ -56,7 +62,7 @@ internal fun AiModelPriceFields(
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         AiModelPriceHeaderRow(targetModel, curSym, enabled = enabled) { onDraftChange(draft.copy(currencySymbol = it)) }
         AiModelPriceInputsRow(draft, curSym, enabled = enabled, onDraftChange = onDraftChange)
-        AiModelPriceHintAndSyncRow(refRate, liveStatus.isRefreshing) {
+        AiModelPriceHintAndSyncRow(refRate, enabled = enabled, refreshing = liveStatus.isRefreshing) {
             val appCtx = context.applicationContext
             scope.launch {
                 val res = runCatchingCancellable { AiLivePricingStore.refreshNow(appCtx) }
@@ -162,6 +168,7 @@ private fun CompactPriceField(
 @Composable
 private fun AiModelPriceHintAndSyncRow(
     refRate: com.example.globalminusone.data.ai.AiModelPriceRate,
+    enabled: Boolean,
     refreshing: Boolean,
     onRefresh: () -> Unit
 ) {
@@ -179,7 +186,7 @@ private fun AiModelPriceHintAndSyncRow(
             "留空自动查在线价库与参考表，本地模型默认免费"
         }
         Text(hintText, fontSize = 10.sp, color = gmo.textSecondary, modifier = Modifier.weight(1f))
-        GmoTextButton(enabled = !refreshing, contentColor = gmo.accentText, onClick = onRefresh) {
+        GmoTextButton(enabled = enabled && !refreshing, contentColor = gmo.accentText, onClick = onRefresh) {
             Text(if (refreshing) "同步中…" else "更新最新价", fontSize = 10.5.sp)
         }
     }

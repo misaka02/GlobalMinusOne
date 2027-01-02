@@ -53,6 +53,8 @@ import com.example.globalminusone.data.policy.MIN_TOUCH_ALPHA
 import com.example.globalminusone.data.policy.MIN_TOUCH_HEIGHT_PERCENT
 import com.example.globalminusone.data.policy.MIN_TOUCH_OFFSET_PERCENT
 import com.example.globalminusone.data.policy.MIN_TOUCH_WIDTH_PERCENT
+import com.example.globalminusone.data.policy.MainTriggerSyncMode
+import com.example.globalminusone.data.policy.MainTriggerSyncStatus
 import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
 import com.example.globalminusone.data.policy.TriggerSpotConfig
 import com.example.globalminusone.data.policy.TriggerSpotType
@@ -62,8 +64,10 @@ import com.example.globalminusone.data.policy.sanitizeFiniteIn
 import com.example.globalminusone.data.policy.spotToSuspensionBallConfig
 import com.example.globalminusone.data.policy.spotToTriggerConfig
 import com.example.globalminusone.data.style.GmoMetricsDp
+import com.example.globalminusone.service.overlay.DEFAULT_EDGE_TRIGGER_COLOR_HEX
 import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.theme.GmoTypography
+import kotlin.math.roundToInt
 
 internal val TRIGGER_HIGHLIGHT_COLOR_CHOICES: List<Pair<String, Long>> = listOf(
     "柔雾白" to 0xFFDFDFDDL,
@@ -143,7 +147,8 @@ internal fun TriggerEdgeLivePreview(
     config: TriggerConfig,
     modifier: Modifier = Modifier,
     effectiveSpots: List<TriggerSpotConfig> = emptyList(),
-    baseBallConfig: SuspensionBallConfig = SuspensionBallConfig()
+    baseBallConfig: SuspensionBallConfig = SuspensionBallConfig(),
+    syncStatus: MainTriggerSyncStatus? = null
 ) {
     val colors = GmoTheme.colors
     val configuration = LocalConfiguration.current
@@ -176,7 +181,8 @@ internal fun TriggerEdgeLivePreview(
             TriggerPreviewInfoColumn(
                 config = config,
                 activePos = activePos,
-                enabledSpotCount = enabledSpots.size,
+                enabledSpots = enabledSpots,
+                syncStatus = syncStatus,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -270,46 +276,82 @@ private fun safeCoerceRange(value: Float, minVal: Float, maxVal: Float): Float {
     return safeVal.coerceIn(lo, hi)
 }
 
+private fun resolvePreviewBottomHomeLift(
+    edge: TriggerPosition,
+    x: Float,
+    len: Float,
+    canvasWidth: Float,
+    canvasHeight: Float,
+    mandatoryBottomGestureFraction: Float
+): Float {
+    if (edge != TriggerPosition.BOTTOM || !mandatoryBottomGestureFraction.isFinite() || mandatoryBottomGestureFraction <= 0f) {
+        return 0f
+    }
+    val overlapsHome = x < canvasWidth * 0.68f && (x + len) > canvasWidth * 0.32f
+    return if (overlapsHome) canvasHeight * mandatoryBottomGestureFraction.coerceIn(0f, 0.08f) else 0f
+}
+
 internal fun computePreviewEdgeBarRect(
     edge: TriggerPosition,
     config: TriggerConfig,
     canvasWidth: Float,
     canvasHeight: Float,
-    refScreenWidthDp: Float = PREVIEW_REF_PHONE_WIDTH_DP
+    refScreenWidthDp: Float = PREVIEW_REF_PHONE_WIDTH_DP,
+    mandatoryBottomGestureFraction: Float = 0f
 ): PreviewEdgeBarRect? {
     if (!canvasWidth.isFinite() || !canvasHeight.isFinite() || canvasWidth <= 1f || canvasHeight <= 1f) {
         return null
     }
-    val w = canvasWidth
-    val h = canvasHeight
     val widthPct = config.touchWidthPercent.coerceIn(MIN_TOUCH_WIDTH_PERCENT, MAX_TOUCH_WIDTH_PERCENT)
     val heightPct = config.touchHeightPercent.coerceIn(MIN_TOUCH_HEIGHT_PERCENT, MAX_TOUCH_HEIGHT_PERCENT)
     val offsetPct = config.touchOffsetPercent.coerceIn(MIN_TOUCH_OFFSET_PERCENT, MAX_TOUCH_OFFSET_PERCENT)
     val isHoriz = config.triggerWay != TriggerWay.SIDE_PULLDOWN &&
         (edge == TriggerPosition.TOP || edge == TriggerPosition.BOTTOM)
     return if (isHoriz) {
-        val len = safeCoerceRange(w * (heightPct / 100f), 10f, w)
-        val thick = safeCoerceRange(h * (widthPct / 100f), 3.5f, h * 0.2f)
-        val x = (w - len).coerceAtLeast(0f) * (offsetPct / 100f)
-        val y = if (edge == TriggerPosition.TOP) 0f else (h - thick).coerceAtLeast(0f)
-        PreviewEdgeBarRect(left = x, top = y, width = len, height = thick)
+        computePreviewHorizontalBarRect(edge, widthPct, heightPct, offsetPct, canvasWidth, canvasHeight, mandatoryBottomGestureFraction)
     } else {
-        val thick = safeCoerceRange(w * (widthPct / 100f), 3.5f, w * 0.25f)
-        val len = safeCoerceRange(h * (heightPct / 100f), 12f, h)
-        val inset = if (config.triggerWay == TriggerWay.SIDE_PULLDOWN) {
-            w * resolvePreviewSidePullInsetFraction(edge, config.sidePullHorizontalOffsetDp, refScreenWidthDp)
-        } else {
-            0f
-        }
-        val maxX = (w - thick).coerceAtLeast(0f)
-        val x = if (edge == TriggerPosition.RIGHT) {
-            (w - thick - inset).coerceIn(0f, maxX)
-        } else {
-            inset.coerceIn(0f, maxX)
-        }
-        val y = (h - len).coerceAtLeast(0f) * (offsetPct / 100f)
-        PreviewEdgeBarRect(left = x, top = y, width = thick, height = len)
+        computePreviewVerticalBarRect(edge, config, widthPct, heightPct, offsetPct, canvasWidth, canvasHeight, refScreenWidthDp)
     }
+}
+
+private fun computePreviewHorizontalBarRect(
+    edge: TriggerPosition,
+    widthPct: Int,
+    heightPct: Int,
+    offsetPct: Int,
+    w: Float,
+    h: Float,
+    mandatoryBottomGestureFraction: Float
+): PreviewEdgeBarRect {
+    val len = safeCoerceRange(w * (heightPct / 100f), 10f, w)
+    val thick = safeCoerceRange(h * (widthPct / 100f), 3.5f, h * 0.2f)
+    val x = (w - len).coerceAtLeast(0f) * (offsetPct / 100f)
+    val bottomLift = resolvePreviewBottomHomeLift(edge, x, len, w, h, mandatoryBottomGestureFraction)
+    val y = if (edge == TriggerPosition.TOP) 0f else (h - thick - bottomLift).coerceAtLeast(0f)
+    return PreviewEdgeBarRect(left = x, top = y, width = len, height = thick)
+}
+
+private fun computePreviewVerticalBarRect(
+    edge: TriggerPosition,
+    config: TriggerConfig,
+    widthPct: Int,
+    heightPct: Int,
+    offsetPct: Int,
+    w: Float,
+    h: Float,
+    refScreenWidthDp: Float
+): PreviewEdgeBarRect {
+    val thick = safeCoerceRange(w * (widthPct / 100f), 3.5f, w * 0.25f)
+    val len = safeCoerceRange(h * (heightPct / 100f), 12f, h)
+    val inset = if (config.triggerWay == TriggerWay.SIDE_PULLDOWN) {
+        w * resolvePreviewSidePullInsetFraction(edge, config.sidePullHorizontalOffsetDp, refScreenWidthDp)
+    } else {
+        0f
+    }
+    val maxX = (w - thick).coerceAtLeast(0f)
+    val x = if (edge == TriggerPosition.RIGHT) (w - thick - inset).coerceIn(0f, maxX) else inset.coerceIn(0f, maxX)
+    val y = (h - len).coerceAtLeast(0f) * (offsetPct / 100f)
+    return PreviewEdgeBarRect(left = x, top = y, width = thick, height = len)
 }
 
 internal fun computePreviewBallGeometry(
@@ -339,15 +381,59 @@ internal fun computePreviewBallGeometry(
 
 @NonRestartableComposable
 @Composable
-private fun TriggerPreviewInfoColumn(
-    config: TriggerConfig,
-    activePos: TriggerPosition,
-    enabledSpotCount: Int,
+private fun CustomManagedPreviewInfoColumn(
+    enabledSpots: List<TriggerSpotConfig>,
     modifier: Modifier = Modifier
 ) {
     val colors = GmoTheme.colors
+    val lead = enabledSpots.first()
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(
+            if (enabledSpots.size == 1) "自定义入口 · ${lead.name}" else "自定义多呼出口 · 共 ${enabledSpots.size} 个启用",
+            fontSize = 13.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.textPrimary
+        )
+        if (lead.spotType == TriggerSpotType.FLOATING_BALL) {
+            val safeAlpha = lead.ballAlpha.sanitizeFiniteIn(MIN_BALL_ALPHA, MAX_BALL_ALPHA, DEFAULT_BALL_ALPHA)
+            Text(
+                "悬浮球 · 半径 ${lead.ballRadiusDp}dp · ${(safeAlpha * 100f).roundToInt()}%",
+                style = GmoTypography.hint,
+                color = colors.textSecondary
+            )
+        } else {
+            val safeAlpha = lead.touchAlpha.sanitizeFiniteIn(MIN_TOUCH_ALPHA, MAX_TOUCH_ALPHA, DEFAULT_TOUCH_ALPHA)
+            val visText = if (lead.touchVisible) "可见 · ${(safeAlpha * 100f).roundToInt()}%" else "隐形热区（虚线示意）"
+            Text("${lead.triggerWay.label} · ${lead.edge.label} · $visText", style = GmoTypography.hint, color = colors.textSecondary)
+            Text(
+                "厚 ${lead.touchWidthPercent}% · 长 ${lead.touchHeightPercent}% · 位 ${lead.touchOffsetPercent}%",
+                style = GmoTypography.numericValueCompact,
+                fontWeight = FontWeight.Normal,
+                color = colors.textMuted
+            )
+        }
+        Text("上方主触发区已由下方自定义入口接管", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = colors.accentText)
+    }
+}
+
+@NonRestartableComposable
+@Composable
+private fun TriggerPreviewInfoColumn(
+    config: TriggerConfig,
+    activePos: TriggerPosition,
+    enabledSpots: List<TriggerSpotConfig>,
+    syncStatus: MainTriggerSyncStatus?,
+    modifier: Modifier = Modifier
+) {
+    val customManaged = syncStatus?.mode == MainTriggerSyncMode.CUSTOM_ONLY_NO_PRIMARY ||
+        syncStatus?.mode == MainTriggerSyncMode.PRIMARY_DISABLED_CUSTOM_ACTIVE
+    if (customManaged && enabledSpots.isNotEmpty()) {
+        CustomManagedPreviewInfoColumn(enabledSpots = enabledSpots, modifier = modifier)
+        return
+    }
+    val colors = GmoTheme.colors
     val safeTouchAlpha = config.touchAlpha.sanitizeFiniteIn(MIN_TOUCH_ALPHA, MAX_TOUCH_ALPHA, DEFAULT_TOUCH_ALPHA)
-    val visText = if (config.touchVisible) "可见 · ${(safeTouchAlpha * 100).toInt()}%" else "隐形热区（虚线示意）"
+    val visText = if (config.touchVisible) "可见 · ${(safeTouchAlpha * 100f).roundToInt()}%" else "隐形热区（虚线示意）"
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text("${config.triggerWay.label} · ${activePos.label}", fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
         Text("$visText · 阈值 ${config.minimumSwipeDistanceDp}dp", style = GmoTypography.hint, color = colors.textSecondary)
@@ -361,8 +447,8 @@ private fun TriggerPreviewInfoColumn(
             val insetLabel = if (config.sidePullHorizontalOffsetDp < 0) "自动避让系统返回" else "内缩 ${config.sidePullHorizontalOffsetDp}dp"
             Text("侧滑内缩：$insetLabel", fontSize = 11.sp, color = colors.textMuted)
         }
-        if (enabledSpotCount > 1) {
-            Text("多呼出口生效中：共 $enabledSpotCount 个启用入口", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = colors.accentText)
+        if (enabledSpots.size > 1) {
+            Text("多呼出口生效中：共 ${enabledSpots.size} 个启用入口", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = colors.accentText)
         }
     }
 }
@@ -374,15 +460,20 @@ private fun DrawScope.drawPreviewEdgeBar(
     dashEffect: PathEffect,
     refScreenWidthDp: Float
 ) {
-    val rect = computePreviewEdgeBarRect(edge, config, size.width, size.height, refScreenWidthDp) ?: return
-    val baseColor = resolveTriggerPreviewColor(config.touchColorHex, fallbackAccent)
+    val rect = computePreviewEdgeBarRect(
+        edge = edge,
+        config = config,
+        canvasWidth = size.width,
+        canvasHeight = size.height,
+        refScreenWidthDp = refScreenWidthDp,
+        mandatoryBottomGestureFraction = 0.03f
+    ) ?: return
+    val baseColor = resolveTriggerPreviewColor(config.touchColorHex, Color(DEFAULT_EDGE_TRIGGER_COLOR_HEX))
     val rectTopLeft = Offset(rect.left, rect.top)
     val rectSize = Size(rect.width, rect.height)
     val corner = CornerRadius(minOf(rect.width, rect.height) / 2f)
     if (config.touchVisible) {
-        val alpha = config.touchAlpha
-            .sanitizeFiniteIn(MIN_TOUCH_ALPHA, MAX_TOUCH_ALPHA, DEFAULT_TOUCH_ALPHA)
-            .coerceAtLeast(0.12f)
+        val alpha = config.touchAlpha.sanitizeFiniteIn(MIN_TOUCH_ALPHA, MAX_TOUCH_ALPHA, DEFAULT_TOUCH_ALPHA)
         drawRoundRect(
             color = baseColor.copy(alpha = alpha),
             topLeft = rectTopLeft,
@@ -466,7 +557,7 @@ internal fun SuspensionBallLivePreview(config: SuspensionBallConfig, modifier: M
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
-                    "悬浮球半径 ${safeRadius}dp · ${(safeAlpha * 100).toInt()}%",
+                    "悬浮球半径 ${safeRadius}dp · ${(safeAlpha * 100f).roundToInt()}%",
                     fontSize = 13.5.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = colors.textPrimary

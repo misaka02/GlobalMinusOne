@@ -232,6 +232,8 @@ internal class AnimationDurationDraftController(
     private var suppressDisposeCallback: () -> Boolean = initialSuppressDispose
     var draftMs by mutableStateOf<Int?>(null)
         private set
+    var isDragging: Boolean = false
+        private set
 
     fun syncPersisted(
         nextPersistedMs: Int,
@@ -240,10 +242,14 @@ internal class AnimationDurationDraftController(
     ) {
         if (nextPersistedMs != persistedMs) {
             persistedMs = nextPersistedMs
-            draftMs = null
+            if (!isDragging) draftMs = null
         }
         commitCallback = nextCommit
         suppressDisposeCallback = nextSuppressDispose
+    }
+
+    fun setDragging(active: Boolean) {
+        isDragging = active
     }
 
     fun updateDraft(ms: Int) {
@@ -251,10 +257,12 @@ internal class AnimationDurationDraftController(
     }
 
     fun clearDraft() {
+        isDragging = false
         draftMs = null
     }
 
     fun commitDraft(): Boolean {
+        isDragging = false
         val pending = draftMs ?: return false
         draftMs = null
         if (pending == persistedMs) return false
@@ -263,6 +271,7 @@ internal class AnimationDurationDraftController(
     }
 
     fun flushOnDispose(suppressed: Boolean = suppressDisposeCallback()): Boolean {
+        isDragging = false
         if (suppressed) {
             draftMs = null
             return false
@@ -305,6 +314,7 @@ private fun GlobalAnimationDurationBlock(
         onValueChange = { raw -> controller.updateDraft(raw.roundToInt()) },
         onValueChangeFinished = { controller.commitDraft() },
         onValueChangeCancelled = { controller.clearDraft() },
+        onDragActiveChange = { active -> controller.setDragging(active) },
         onValueClick = onRequestExact,
         onShowHint = onShowHint,
         colors = colors
@@ -498,6 +508,7 @@ private fun PanelModuleDurationCard(
                 onValueChange = { raw -> controller.updateDraft(raw.roundToInt()) },
                 onValueChangeFinished = { controller.commitDraft() },
                 onValueChangeCancelled = { controller.clearDraft() },
+                onDragActiveChange = { active -> controller.setDragging(active) },
                 onValueClick = onRequestExact?.let { req -> { req(displayMs, onChange) } },
                 onShowHint = onShowHint,
                 colors = colors

@@ -20,7 +20,6 @@ import com.example.globalminusone.data.panels.PanelsPageImportMode
 import com.example.globalminusone.data.policy.resizedPageGridSpan
 import com.example.globalminusone.data.operations.validateComponentTrees
 import com.example.globalminusone.ui.panel.editor.computeTriggerZonePreviewGeometry
-import com.example.globalminusone.ui.panel.editor.draggedTriggerHeightPercent
 import com.example.globalminusone.ui.panel.editor.draggedTriggerOffsetPercent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -201,7 +200,6 @@ class GridImportAndTriggerSessionTest {
         // Dragging past top or bottom clamps cleanly to 0..100
         assertEquals(0, draggedTriggerOffsetPercent(50, deltaPx = -5000f, movableSpanPx = geom.movableSpanPx))
         assertEquals(100, draggedTriggerOffsetPercent(50, deltaPx = 5000f, movableSpanPx = geom.movableSpanPx))
-        assertEquals(30, draggedTriggerHeightPercent(20, deltaHeightPx = 240f, totalAxisPx = 2400f))
 
         // Transactional edit session: Discard reverts dragged trigger offset; Save commits it
         val prefs = MemoryPreferences()

@@ -46,6 +46,8 @@ import com.example.globalminusone.data.backup.CloudRemoteFileEntry
 import com.example.globalminusone.data.backup.DecodedNativeBackup
 import com.example.globalminusone.data.backup.NativeBackupStore
 import com.example.globalminusone.data.backup.WebDavSyncConfig
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.policy.EndpointUrlPolicy
 import com.example.globalminusone.data.state.RestoreGuardSlice
 import com.example.globalminusone.data.state.toBackupHostDimensions
@@ -138,13 +140,16 @@ internal abstract class BaseCloudSyncUiController(
     abstract fun onSelectDownload(entry: CloudRemoteFileEntry)
     open fun onOpenHistory(entry: CloudRemoteFileEntry) = Unit
 
-    fun launchBusy(block: suspend () -> Unit) {
+    protected fun tryLaunchBusy(block: suspend () -> Unit): Boolean =
         busyGate.tryLaunch(
             scope = scope,
             canStart = !busy && loaded,
             onBusyChanged = { busy = it },
             block = block
         )
+
+    fun launchBusy(block: suspend () -> Unit) {
+        tryLaunchBusy(block)
     }
 
     suspend fun runExclusiveBusy(block: suspend () -> Unit) {
@@ -168,7 +173,7 @@ internal abstract class BaseCloudSyncUiController(
             .onFailure { message = it.message ?: "读取 $providerLabel 云端配置列表失败" }
     }
 
-    fun onDeleteFile(entry: CloudRemoteFileEntry) = launchBusy {
+    fun onDeleteFile(entry: CloudRemoteFileEntry): Boolean = tryLaunchBusy {
         deleteRemoteEntry(entry)
             .onSuccess {
                 val remaining = browseFiles.orEmpty().filterNot { it.remoteId == entry.remoteId }
@@ -577,26 +582,48 @@ private fun CloudRemoteFileListDialog(
     }
 
     pendingDelete?.let { target ->
-        WorkspaceDialogFrame(
-            title = "删除云端配置",
-            onDismiss = { if (!ctrl.busy) pendingDelete = null },
-            dismissOnClickOutside = !ctrl.busy,
-            scrollableContent = true,
-            dismissButton = {
-                SyncActionButton("取消", { pendingDelete = null }, enabled = !ctrl.busy, style = SYNC_BTN_TEXT)
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingDelete = null
-                        ctrl.onDeleteFile(target)
-                    },
-                    enabled = !ctrl.busy
-                ) { Text("确认删除", color = colors.destructive) }
-            }
-        ) {
-            Text("确定从 ${ctrl.providerLabel} 删除「${target.name}」吗？")
+        CloudRemoteFileDeleteConfirmDialog(
+            ctrl = ctrl,
+            target = target,
+            onDismiss = { pendingDelete = null }
+        )
+    }
+}
+
+@Composable
+private fun CloudRemoteFileDeleteConfirmDialog(
+    ctrl: BaseCloudSyncUiController,
+    target: CloudRemoteFileEntry,
+    onDismiss: () -> Unit
+) {
+    val colors = GmoTheme.colors
+    val canDelete = ctrl.loaded && !ctrl.busy
+    WorkspaceDialogFrame(
+        title = "删除云端配置",
+        onDismiss = { if (!ctrl.busy) onDismiss() },
+        dismissOnClickOutside = !ctrl.busy,
+        scrollableContent = true,
+        dismissButton = {
+            SyncActionButton("取消", onDismiss, enabled = !ctrl.busy, style = SYNC_BTN_TEXT)
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (ctrl.onDeleteFile(target)) {
+                        onDismiss()
+                    } else {
+                        android.widget.Toast.makeText(
+                            ctrl.context,
+                            "当前有同步任务进行中或尚未就绪，请稍后再试",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                },
+                enabled = canDelete
+            ) { Text("确认删除", color = if (canDelete) colors.destructive else colors.textMuted) }
         }
+    ) {
+        Text("确定从 ${ctrl.providerLabel} 删除「${target.name}」吗？")
     }
 }
 
@@ -653,6 +680,21 @@ internal suspend fun executeCloudSnapshotRestoreAction(
 private val CHROME_CUSTOM_TAB_PACKAGES =
     listOf("com.android.chrome", "com.chrome.beta", "com.chrome.dev", "com.chrome.canary")
 
+internal fun startActivitySafelyForExternalUrl(start: () -> Unit): Boolean =
+    try {
+        start()
+        true
+    } catch (_: ActivityNotFoundException) {
+        false
+    } catch (sec: SecurityException) {
+        AppRuntimeLogStore.warn(
+            RuntimeLogCategory.WEBDAV,
+            "EXTERNAL_BROWSER_SECURITY_DENIED",
+            sec.message.orEmpty().take(120)
+        )
+        false
+    }
+
 internal fun openUrlInExternalBrowser(context: Context, url: String, preferCustomTab: Boolean = false): Boolean {
     val parsed = Uri.parse(url)
     val needNewTask = context !is Activity
@@ -667,12 +709,12 @@ internal fun openUrlInExternalBrowser(context: Context, url: String, preferCusto
                 putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1)
                 if (needNewTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            if (try { context.startActivity(tab); true } catch (_: ActivityNotFoundException) { false }) return true
+            if (startActivitySafelyForExternalUrl { context.startActivity(tab) }) return true
         }
     }
     val intent = Intent(Intent.ACTION_VIEW, parsed).apply {
         addCategory(Intent.CATEGORY_BROWSABLE)
         if (needNewTask) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
-    return try { context.startActivity(intent); true } catch (_: ActivityNotFoundException) { false }
+    return startActivitySafelyForExternalUrl { context.startActivity(intent) }
 }

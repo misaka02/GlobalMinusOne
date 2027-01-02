@@ -70,10 +70,10 @@ class LayoutMutationResultTest {
             val locked = repo.state.value
             assertEquals(LayoutMutationResult.TARGET_CHANGED, execute(command, repo, pageId))
             assertEquals(locked, repo.state.value)
-            // Preserve legacy acceptance semantics; new commands report target outcomes above.
-            assertTrue(repo.removeComponent(0, "child"))
+            // Strict acceptance semantics: locked or missing target must never report true.
+            assertFalse(repo.removeComponent(0, "child"))
             repo.setLayoutLocked(false)
-            assertTrue(repo.removeComponent(0, "missing"))
+            assertFalse(repo.removeComponent(0, "missing"))
             if (command in listOf(Command.DELETE, Command.RESET_STYLE, Command.UPDATE_SIZE)) {
                 assertEquals(LayoutMutationResult.TARGET_CHANGED, execute(command, repo, pageId, "missing"))
                 assertTrue(repo.removeComponent(0, "child"))

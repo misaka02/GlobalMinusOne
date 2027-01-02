@@ -240,7 +240,7 @@ internal object OcrAssetStorageSupport {
                 OcrCancellableHttp.run(u, 12_000, 28_000) { conn, cancel ->
                     check(conn.responseCode == 200) { "${asset.name} 下载失败（HTTP ${conn.responseCode}）" }
                     conn.inputStream.use {
-                        copyVerified(it, destination, asset) { count ->
+                        copyVerified(it, destination, asset, isCancelled = { cancel.get() }) { count ->
                             if (cancel.get()) throw CancellationException()
                             onProgress(asset.name, count, asset.bytes)
                         }
@@ -263,13 +263,20 @@ internal object OcrAssetStorageSupport {
         }
     }
 
-    private fun copyVerified(input: InputStream, dest: File, asset: OcrFileAsset, onRead: (Long) -> Unit) {
+    private fun copyVerified(
+        input: InputStream,
+        dest: File,
+        asset: OcrFileAsset,
+        isCancelled: () -> Boolean = { false },
+        onRead: (Long) -> Unit
+    ) {
         val (_, actualSha) = GitHubReleaseApiClient.copyStreamWithSha256(
             input = input,
             dest = dest,
             maxBytes = asset.bytes,
             exactBytes = asset.bytes,
             label = asset.name,
+            isCancelled = isCancelled,
             onProgress = onRead
         )
         check(actualSha == asset.sha256) { "${asset.name} 校验失败" }

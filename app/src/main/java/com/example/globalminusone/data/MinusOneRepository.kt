@@ -51,6 +51,8 @@ import kotlinx.coroutines.flow.update
 import java.io.File
 import java.util.UUID
 
+enum class CompactGridResult { APPLIED, NO_CHANGE, REJECTED }
+
 /**
  * Facade coordinating three cleanly separated state domains:
  * 1. Persisted configuration & atomic transactions ([StatePersistenceCoordinator]);
@@ -289,37 +291,49 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         deletedPageId: String,
         updatedPages: List<PageConfig>,
         activeIndex: Int
+    ): GlobalMinusOneState = pruneRemovedPageReferences(
+        current = current.copy(
+            pages = updatedPages,
+            currentPageIndex = activeIndex,
+            selectedComponentId = null
+        ),
+        removedPageIds = setOf(deletedPageId)
+    )
+
+    private fun pruneRemovedPageReferences(
+        current: GlobalMinusOneState,
+        removedPageIds: Set<String>
     ): GlobalMinusOneState {
-        val cleanedAdv = if (current.advancedConfig.lockedOpenPageId == deletedPageId) {
+        if (removedPageIds.isEmpty()) return current
+        val cleanedAdv = if (current.advancedConfig.lockedOpenPageId in removedPageIds) {
             current.advancedConfig.copy(lockedOpenPageId = "")
         } else current.advancedConfig
         return current.copy(
-            pages = updatedPages,
-            subPanels = clearDeletedPageFromSubPanels(current.subPanels, deletedPageId),
-            triggerSpots = clearDeletedPageFromTriggerSpots(current.triggerSpots, deletedPageId),
-            advancedConfig = cleanedAdv,
-            currentPageIndex = activeIndex,
-            selectedComponentId = null
+            subPanels = pruneRemovedPageIdsFromSubPanels(current.subPanels, removedPageIds),
+            triggerSpots = pruneRemovedPageIdsFromTriggerSpots(current.triggerSpots, removedPageIds),
+            advancedConfig = cleanedAdv
         )
     }
 
-    private fun clearDeletedPageFromSubPanels(
+    private fun pruneRemovedPageIdsFromSubPanels(
         subPanels: List<SubPanelConfig>,
-        deletedPageId: String
+        removedPageIds: Set<String>
     ): List<SubPanelConfig> = subPanels.map { sp ->
-        if (sp.lockedOpenPageId != deletedPageId && sp.lastPageId != deletedPageId) sp
+        val clearLocked = sp.lockedOpenPageId in removedPageIds
+        val clearLast = sp.lastPageId in removedPageIds
+        if (!clearLocked && !clearLast) sp
         else sp.copy(
-            lockedOpenPageId = if (sp.lockedOpenPageId == deletedPageId) "" else sp.lockedOpenPageId,
-            lastPageId = if (sp.lastPageId == deletedPageId) "" else sp.lastPageId
+            lockedOpenPageId = if (clearLocked) "" else sp.lockedOpenPageId,
+            lastPageId = if (clearLast) "" else sp.lastPageId
         )
     }
 
-    private fun clearDeletedPageFromTriggerSpots(
+    private fun pruneRemovedPageIdsFromTriggerSpots(
         spots: List<com.example.globalminusone.data.policy.TriggerSpotConfig>,
-        deletedPageId: String
+        removedPageIds: Set<String>
     ): List<com.example.globalminusone.data.policy.TriggerSpotConfig> =
-        if (spots.none { it.initialPageId == deletedPageId }) spots
-        else spots.map { spot -> if (spot.initialPageId == deletedPageId) spot.copy(initialPageId = "") else spot }
+        if (spots.none { it.initialPageId in removedPageIds }) spots
+        else spots.map { spot -> if (spot.initialPageId in removedPageIds) spot.copy(initialPageId = "") else spot }
 
     fun swapPageLeft(pageIndex: Int): Boolean = mutateBool { current ->
         if (current.advancedConfig.layoutLocked) null
@@ -367,6 +381,87 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
             val reconciled = reconcileSubPanelPageRefs(snapshot.copy(id = subPanelId), current.pages)
             SubPanelOperations.update(current, subPanelId) { reconciled }
         }
+
+    /**
+     * Atomically reverts [SubPanelConfig], all pages owned by [subPanelId] (including rolling back
+     * added pages even when the snapshot has 0 pages), and an optional global [ThemeConfig] update
+     * while pruning cross-scope dangling references to any removed pages.
+     */
+    internal fun revertSubPanelWithPagesSnapshot(
+        subPanelId: String,
+        snapshot: SubPanelConfig,
+        ownedPagesSnapshot: List<PageConfig>,
+        themeTransform: ((ThemeConfig) -> ThemeConfig)? = null
+    ): Boolean = mutateBool { current ->
+        if (current.advancedConfig.layoutLocked || current.subPanels.none { it.id == subPanelId }) {
+            return@mutateBool null
+        }
+        val mergedPages = mergeRevertedSubPanelPages(current.pages, subPanelId, ownedPagesSnapshot)
+            ?: return@mutateBool null
+        val removedPageIds = current.pages.mapTo(HashSet()) { it.id } - mergedPages.mapTo(HashSet()) { it.id }
+        val reconciled = reconcileSubPanelPageRefs(snapshot.copy(id = subPanelId), mergedPages)
+        val activeId = current.pages.getOrNull(current.currentPageIndex)?.id
+        val nextPageIndex = resolveRestoredSubPanelPageIndex(mergedPages, subPanelId, activeId)
+        val nextSelectedId = current.selectedComponentId?.takeIf { sel ->
+            mergedPages.any { it.components.findComponent(sel) != null }
+        }
+        val withPages = pruneRemovedPageReferences(
+            current = current.copy(
+                pages = mergedPages,
+                currentPageIndex = nextPageIndex,
+                selectedComponentId = nextSelectedId
+            ),
+            removedPageIds = removedPageIds
+        )
+        val withSubPanel = SubPanelOperations.update(withPages, subPanelId) { reconciled } ?: return@mutateBool null
+        if (themeTransform != null) applyThemeConfigState(withSubPanel, themeTransform) else withSubPanel
+    }
+
+    /** Atomically reverts [SubPanelConfig] and an optional global [ThemeConfig] update. */
+    internal fun revertSubPanelSnapshotWithTheme(
+        subPanelId: String,
+        snapshot: SubPanelConfig,
+        themeTransform: ((ThemeConfig) -> ThemeConfig)? = null
+    ): Boolean = mutateBool { current ->
+        val reconciled = reconcileSubPanelPageRefs(snapshot.copy(id = subPanelId), current.pages)
+        val withSubPanel = SubPanelOperations.update(current, subPanelId) { reconciled } ?: return@mutateBool null
+        if (themeTransform != null) applyThemeConfigState(withSubPanel, themeTransform) else withSubPanel
+    }
+
+    private fun mergeRevertedSubPanelPages(
+        currentPages: List<PageConfig>,
+        subPanelId: String,
+        ownedPagesSnapshot: List<PageConfig>
+    ): List<PageConfig>? {
+        if (ownedPagesSnapshot.any { it.subPanelId != subPanelId || it.id.isBlank() }) {
+            return null
+        }
+        val firstOwnedIdx = currentPages.indexOfFirst { it.subPanelId == subPanelId }
+        val otherPages = currentPages.filter { it.subPanelId != subPanelId }
+        val insertAt = if (firstOwnedIdx >= 0) {
+            currentPages.take(firstOwnedIdx).count { it.subPanelId != subPanelId }
+        } else {
+            otherPages.size
+        }
+        val merged = buildList(otherPages.size + ownedPagesSnapshot.size) {
+            addAll(otherPages.subList(0, insertAt))
+            addAll(ownedPagesSnapshot)
+            addAll(otherPages.subList(insertAt, otherPages.size))
+        }
+        if (merged.isEmpty()) return null
+        val uniqueIds = merged.map { it.id }.distinct().size == merged.size
+        return merged.takeIf { uniqueIds && runCatching { validateComponentTrees(it) }.isSuccess }
+    }
+
+    private fun resolveRestoredSubPanelPageIndex(
+        mergedPages: List<PageConfig>,
+        subPanelId: String,
+        activePageId: String?
+    ): Int {
+        val byActive = activePageId?.let { id -> mergedPages.indexOfFirst { it.id == id } }?.takeIf { it >= 0 }
+        val bySubPanel = mergedPages.indexOfFirst { it.subPanelId == subPanelId }.takeIf { it >= 0 }
+        return (byActive ?: bySubPanel ?: 0).coerceIn(0, (mergedPages.size - 1).coerceAtLeast(0))
+    }
 
     fun deleteSubPanel(subPanelId: String): Boolean =
         mutateBool { SubPanelOperations.delete(it, subPanelId) }
@@ -696,47 +791,56 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         )
     }
 
-    fun removeComponent(pageIndex: Int, componentId: String): Boolean = persistence.withTransactionLock {
-        // Legacy callers observe storage acceptance, including no-ops. Keep dangling selection cleanup.
-        updateState { current ->
-            if (current.advancedConfig.layoutLocked || pageIndex !in current.pages.indices) return@updateState current
-            val targetPage = current.pages[pageIndex]
-            val updatedComponents = ComponentRemovalOperations.remove(
-                items = targetPage.components,
-                targetId = componentId,
-                isGridScope = targetPage.layoutType == PageLayoutType.GRID,
-                pageConfig = targetPage,
-                gridColumns = current.advancedConfig.gridColumns,
-                heightUnitDp = current.advancedConfig.heightUnitDp,
-                fontScale = { measuredMetrics().fontScale },
-                pageGridWidthDp = estimatedPageGridWidthDp()
-            )
-            val updatedPages = current.pages.toMutableList()
-            updatedPages[pageIndex] = targetPage.copy(components = updatedComponents)
-            current.copy(
-                pages = updatedPages,
-                selectedComponentId = current.selectedComponentId?.takeIf { id -> updatedPages.any { it.components.findComponent(id) != null } }
-            )
-        }
+    fun removeComponent(pageIndex: Int, componentId: String): Boolean = mutateBool { current ->
+        if (current.advancedConfig.layoutLocked || pageIndex !in current.pages.indices) return@mutateBool null
+        val targetPage = current.pages[pageIndex]
+        if (targetPage.components.findComponent(componentId) == null) return@mutateBool null
+        val updatedComponents = ComponentRemovalOperations.remove(
+            items = targetPage.components,
+            targetId = componentId,
+            isGridScope = targetPage.layoutType == PageLayoutType.GRID,
+            pageConfig = targetPage,
+            gridColumns = current.advancedConfig.gridColumns,
+            heightUnitDp = current.advancedConfig.heightUnitDp,
+            fontScale = { measuredMetrics().fontScale },
+            pageGridWidthDp = estimatedPageGridWidthDp()
+        )
+        val updatedPages = current.pages.toMutableList()
+        updatedPages[pageIndex] = targetPage.copy(components = updatedComponents)
+        current.copy(
+            pages = updatedPages,
+            selectedComponentId = current.selectedComponentId?.takeIf { id -> updatedPages.any { it.components.findComponent(id) != null } }
+        )
     }
 
-    fun moveComponentOrderInLinearPage(pageIndex: Int, componentId: String, moveUp: Boolean) {
-        updateState { current ->
-            if (current.advancedConfig.layoutLocked || pageIndex !in current.pages.indices) return@updateState current
-            val targetPage = current.pages[pageIndex]
-            val list = targetPage.components.toMutableList()
-            val idx = list.indexOfFirst { it.id == componentId }
-            val targetIdx = if (moveUp) idx - 1 else idx + 1
-            if (idx == -1 || targetIdx !in list.indices) return@updateState current
-            val temp = list[idx]
-            list[idx] = list[targetIdx]
-            list[targetIdx] = temp
-            val updatedPages = current.pages.toMutableList().apply { this[pageIndex] = targetPage.copy(components = list) }
-            current.copy(pages = updatedPages)
-        }
+    fun moveComponentOrderInLinearPage(pageIndex: Int, componentId: String, moveUp: Boolean): Boolean = mutateBool { current ->
+        if (current.advancedConfig.layoutLocked || pageIndex !in current.pages.indices) return@mutateBool null
+        val targetPage = current.pages[pageIndex]
+        if (targetPage.layoutType != PageLayoutType.LINEAR) return@mutateBool null
+        val list = targetPage.components.toMutableList()
+        val idx = list.indexOfFirst { it.id == componentId }
+        val targetIdx = if (moveUp) idx - 1 else idx + 1
+        if (idx == -1 || targetIdx !in list.indices) return@mutateBool null
+        val temp = list[idx]
+        list[idx] = list[targetIdx]
+        list[targetIdx] = temp
+        val updatedPages = current.pages.toMutableList().apply { this[pageIndex] = targetPage.copy(components = list) }
+        current.copy(pages = updatedPages)
     }
 
     // --- 2D 网格定位与紧缩 ---
+
+    private fun mutateGridPage(
+        pageIndex: Int,
+        transform: (GlobalMinusOneState, PageConfig) -> PageConfig
+    ): Boolean = mutateBool { current ->
+        if (current.advancedConfig.layoutLocked || pageIndex !in current.pages.indices) return@mutateBool null
+        val page = current.pages[pageIndex]
+        if (page.layoutType != PageLayoutType.GRID) return@mutateBool null
+        val updatedPage = transform(current, page)
+        val updatedPages = current.pages.toMutableList().apply { this[pageIndex] = updatedPage }
+        current.copy(pages = updatedPages)
+    }
 
     fun placeComponentInPageGrid(
         pageIndex: Int,
@@ -745,10 +849,10 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         targetRow: Int,
         availableWidthDp: Float = estimatedPageGridWidthDp(),
         fontScale: Float = measuredMetrics().fontScale
-    ): Boolean = updatePageConfig(pageIndex) { page ->
-        if (page.layoutType != PageLayoutType.GRID) page else ComponentGridOperations.placeComponentInPageGrid(
+    ): Boolean = mutateGridPage(pageIndex) { current, page ->
+        ComponentGridOperations.placeComponentInPageGrid(
             page, movedId, targetCol, targetRow, availableWidthDp, fontScale,
-            state.value.advancedConfig.gridColumns, state.value.advancedConfig.heightUnitDp
+            current.advancedConfig.gridColumns, current.advancedConfig.heightUnitDp
         )
     }
 
@@ -759,10 +863,10 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         deltaRow: Int,
         availableWidthDp: Float = estimatedPageGridWidthDp(),
         fontScale: Float = measuredMetrics().fontScale
-    ): Boolean = updatePageConfig(pageIndex) { page ->
-        if (page.layoutType != PageLayoutType.GRID) page else ComponentGridOperations.nudgeComponentInPageGrid(
+    ): Boolean = mutateGridPage(pageIndex) { current, page ->
+        ComponentGridOperations.nudgeComponentInPageGrid(
             page, movedId, deltaCol, deltaRow, availableWidthDp, fontScale,
-            state.value.advancedConfig.gridColumns, state.value.advancedConfig.heightUnitDp
+            current.advancedConfig.gridColumns, current.advancedConfig.heightUnitDp
         )
     }
 
@@ -770,10 +874,10 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         pageIndex: Int,
         availableWidthDp: Float = estimatedPageGridWidthDp(),
         fontScale: Float = measuredMetrics().fontScale
-    ): Boolean = updatePageConfig(pageIndex) { page ->
-        if (page.layoutType != PageLayoutType.GRID) page else ComponentGridOperations.compactPageGridPlacements(
+    ): Boolean = mutateGridPage(pageIndex) { current, page ->
+        ComponentGridOperations.compactPageGridPlacements(
             page, availableWidthDp, fontScale,
-            state.value.advancedConfig.gridColumns, state.value.advancedConfig.heightUnitDp
+            current.advancedConfig.gridColumns, current.advancedConfig.heightUnitDp
         )
     }
 
@@ -791,6 +895,33 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         )
     }
 
+    /**
+     * Atomically restores theme (global or sub-panel) and optional [PageConfig] snapshot in a single
+     * transaction so partial writes cannot occur if either half is rejected.
+     */
+    internal fun restoreThemeAndPageSnapshot(
+        subPanelId: String?,
+        theme: ThemeConfig?,
+        pageSnapshot: PageConfig?
+    ): Boolean = mutateBool { current ->
+        val withTheme = when {
+            theme == null -> current
+            subPanelId != null -> applySubPanelThemeUpdate(current, subPanelId) { theme } ?: return@mutateBool null
+            else -> applyThemeConfigState(current) { theme }
+        }
+        if (pageSnapshot == null) {
+            withTheme
+        } else {
+            val updatedPages = replaceValidatedPageSnapshot(withTheme, pageSnapshot) ?: return@mutateBool null
+            withTheme.copy(
+                pages = updatedPages,
+                selectedComponentId = withTheme.selectedComponentId?.takeIf { id ->
+                    updatedPages.any { it.components.findComponent(id) != null }
+                }
+            )
+        }
+    }
+
     private fun replaceValidatedPageSnapshot(
         current: GlobalMinusOneState,
         snapshot: PageConfig
@@ -804,6 +935,26 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         return updatedPages.takeIf { uniqueIds && runCatching { validateComponentTrees(it) }.isSuccess }
     }
 
+    private fun mutateGridContainer(
+        pageIndex: Int,
+        containerId: String,
+        transform: (GlobalMinusOneState, ComponentItem) -> ComponentItem
+    ): Boolean = mutateBool { current ->
+        if (current.advancedConfig.layoutLocked || pageIndex !in current.pages.indices) return@mutateBool null
+        val targetPage = current.pages[pageIndex]
+        val container = targetPage.components.findComponent(containerId) ?: return@mutateBool null
+        if (!container.type.isContainerType() || container.containerLayout != ContainerLayoutType.GRID) {
+            return@mutateBool null
+        }
+        val updatedComponents = runCatching {
+            ComponentUpdateOperations.transform(targetPage.components, containerId, current.advancedConfig.gridColumns) {
+                transform(current, it)
+            }
+        }.getOrElse { return@mutateBool null }
+        val updatedPages = replacePageComponentsValidated(current.pages, pageIndex, updatedComponents) ?: return@mutateBool null
+        current.copy(pages = updatedPages)
+    }
+
     fun placeChildInContainerGrid(
         pageIndex: Int,
         containerId: String,
@@ -814,11 +965,10 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         stepYDp: Float,
         iconColumns: Int,
         fontScale: Float = measuredMetrics().fontScale
-    ): Boolean = updateComponent(pageIndex, containerId) { container ->
-        if (container.containerLayout != ContainerLayoutType.GRID) container
-        else ComponentGridOperations.placeChildInContainerGrid(
+    ): Boolean = mutateGridContainer(pageIndex, containerId) { current, container ->
+        ComponentGridOperations.placeChildInContainerGrid(
             container, movedId, targetCol, targetRow, widthDp, stepYDp, iconColumns, fontScale,
-            state.value.advancedConfig.gridColumns, state.value.advancedConfig.heightUnitDp
+            current.advancedConfig.gridColumns, current.advancedConfig.heightUnitDp
         )
     }
 
@@ -829,9 +979,8 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         targetCol: Int,
         targetRow: Int,
         iconColumns: Int
-    ): Boolean = updateComponent(pageIndex, containerId) { container ->
-        if (container.containerLayout != ContainerLayoutType.GRID) container
-        else ComponentGridOperations.placeActionInContainerGrid(container, movedId, targetCol, targetRow, iconColumns)
+    ): Boolean = mutateGridContainer(pageIndex, containerId) { _, container ->
+        ComponentGridOperations.placeActionInContainerGrid(container, movedId, targetCol, targetRow, iconColumns)
     }
 
     fun compactContainerGridPlacements(
@@ -841,12 +990,37 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         stepYDp: Float,
         iconColumns: Int,
         fontScale: Float = measuredMetrics().fontScale
-    ): Boolean = updateComponent(pageIndex, containerId) { container ->
-        if (container.containerLayout != ContainerLayoutType.GRID) container
-        else ComponentGridOperations.compactContainerGridPlacements(
+    ): Boolean = mutateGridContainer(pageIndex, containerId) { current, container ->
+        ComponentGridOperations.compactContainerGridPlacements(
             container, widthDp, stepYDp, iconColumns, fontScale,
-            state.value.advancedConfig.gridColumns, state.value.advancedConfig.heightUnitDp
+            current.advancedConfig.gridColumns, current.advancedConfig.heightUnitDp
         )
+    }
+
+    fun tryCompactContainerGridPlacements(
+        pageIndex: Int,
+        containerId: String,
+        widthDp: Float,
+        stepYDp: Float,
+        iconColumns: Int,
+        fontScale: Float = measuredMetrics().fontScale
+    ): CompactGridResult = persistence.withTransactionLock {
+        val current = state.value
+        if (current.advancedConfig.layoutLocked || pageIndex !in current.pages.indices) {
+            return@withTransactionLock CompactGridResult.REJECTED
+        }
+        val container = current.pages[pageIndex].components.findComponent(containerId)
+            ?: return@withTransactionLock CompactGridResult.REJECTED
+        if (!container.type.isContainerType() || container.containerLayout != ContainerLayoutType.GRID) {
+            return@withTransactionLock CompactGridResult.REJECTED
+        }
+        val compacted = ComponentGridOperations.compactContainerGridPlacements(
+            container, widthDp, stepYDp, iconColumns, fontScale,
+            current.advancedConfig.gridColumns, current.advancedConfig.heightUnitDp
+        )
+        if (compacted == container) return@withTransactionLock CompactGridResult.NO_CHANGE
+        val applied = mutateGridContainer(pageIndex, containerId) { _, _ -> compacted }
+        if (applied) CompactGridResult.APPLIED else CompactGridResult.REJECTED
     }
 
     private fun resetComponentStyleAtIndex(pageIndex: Int, componentId: String): Boolean =
@@ -896,7 +1070,18 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         tryClearContainerActions(pageIndex, containerId)
     }
 
+    /** Clears only legacy [ComponentItem.containerActions], leaving [ComponentItem.containerComponents] intact. */
     fun tryClearContainerActions(pageIndex: Int, containerId: String): Boolean = persistence.withTransactionLock {
+        val current = state.value
+        val target = current.pages.getOrNull(pageIndex)?.components?.findComponent(containerId) ?: return@withTransactionLock false
+        if (current.advancedConfig.layoutLocked || !target.type.isContainerType()) return@withTransactionLock false
+        updateComponent(pageIndex, containerId) { comp ->
+            if (!comp.type.isContainerType()) comp else comp.copy(containerActions = emptyList())
+        }
+    }
+
+    /** Clears both child cards and legacy quick actions inside a container (used by "清空子项"). */
+    fun tryClearContainerChildren(pageIndex: Int, containerId: String): Boolean = persistence.withTransactionLock {
         val current = state.value
         val target = current.pages.getOrNull(pageIndex)?.components?.findComponent(containerId) ?: return@withTransactionLock false
         if (current.advancedConfig.layoutLocked || !target.type.isContainerType()) return@withTransactionLock false
@@ -913,9 +1098,12 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
     fun updateSuspensionBallConfig(transform: (SuspensionBallConfig) -> SuspensionBallConfig): Boolean =
         updateState { applySuspensionBallConfigUpdate(it, transform) }
 
-    fun updateThemeConfig(transform: (ThemeConfig) -> ThemeConfig): Boolean = updateState { current ->
+    private fun applyThemeConfigState(
+        current: GlobalMinusOneState,
+        transform: (ThemeConfig) -> ThemeConfig
+    ): GlobalMinusOneState {
         val theme = transform(current.themeConfig).normalizedPanelGeometry()
-        current.copy(
+        return current.copy(
             themeConfig = theme,
             appearanceConfig = current.appearanceConfig.copy(
                 panelWidthFraction = theme.panelWidthPercent / 100f,
@@ -926,13 +1114,15 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         )
     }
 
+    fun updateThemeConfig(transform: (ThemeConfig) -> ThemeConfig): Boolean =
+        updateState { current -> applyThemeConfigState(current, transform) }
+
     fun applyLightDarkPreset(
         darkMode: Boolean,
         cardAlpha: Int = if (darkMode) 88 else 95,
         panelAlpha: Int = 0
-    ) {
+    ): Boolean =
         updateThemeConfig { current -> RepositoryStateOperations.lightDarkPresetTheme(current, darkMode, cardAlpha, panelAlpha) }
-    }
 
     /** Layout locking is changed only through setLayoutLocked, independently of other preferences. */
     fun updateAdvancedConfig(transform: (AdvancedConfig) -> AdvancedConfig): Boolean = updateState { current ->
@@ -971,16 +1161,19 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         return !hasPanelEditChanges() && finishPanelEdit(save = true)
     }
 
-    fun updateComponentText(pageIndex: Int, componentId: String, text: String): Boolean = updateState { current ->
-        if (pageIndex !in current.pages.indices) return@updateState current
+    fun updateComponentText(pageIndex: Int, componentId: String, text: String): Boolean = mutateBool { current ->
+        if (pageIndex !in current.pages.indices) return@mutateBool null
+        val targetPage = current.pages[pageIndex]
+        if (targetPage.components.findComponent(componentId) == null) return@mutateBool null
         val pages = current.pages.toMutableList()
-        pages[pageIndex] = pages[pageIndex].copy(
-            components = pages[pageIndex].components.transformComponent(componentId) { it.copy(textContent = text) }
+        pages[pageIndex] = targetPage.copy(
+            components = targetPage.components.transformComponent(componentId) { it.copy(textContent = text) }
         )
         current.copy(pages = pages)
     }
 
     fun bindNoteCardMarkdownFile(pageId: String, componentId: String, fileTitle: String, uriString: String): Boolean = mutateBool { cur ->
+        if (cur.advancedConfig.layoutLocked) return@mutateBool null
         val idx = cur.pages.indexOfFirst { it.id == pageId }.takeIf { it >= 0 } ?: return@mutateBool null
         var matched = false
         val upd = cur.pages[idx].components.transformComponent(componentId) {
@@ -1002,8 +1195,14 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
 
     fun updateAppearanceConfig(transform: (AppearanceConfig) -> AppearanceConfig): Boolean = updateState { current ->
         val updated = transform(current.appearanceConfig)
+        val rawFraction = updated.panelWidthFraction
+        val widthPercent = if (rawFraction.isFinite()) {
+            kotlin.math.round(rawFraction.toDouble() * 100.0).toInt()
+        } else {
+            current.themeConfig.panelWidthPercent
+        }
         val theme = current.themeConfig.copy(
-            panelWidthPercent = (updated.panelWidthFraction * 100).toInt(),
+            panelWidthPercent = widthPercent,
             cardCornerRadiusDp = updated.cardCornerRadiusDp,
             cardSpacingDp = updated.cardSpacingDp,
             backgroundBlurRadius = updated.backgroundBlurRadius
@@ -1165,8 +1364,15 @@ class MinusOneRepository internal constructor(prefs: SharedPreferences, stateFil
         return updateState { cur -> cur.copy(todos = UserContentOperations.addTodo(cur.todos, item)) }
     }
 
-    fun toggleTodo(id: String): Boolean = updateState { it.copy(todos = UserContentOperations.toggleTodo(it.todos, id)) }
-    fun deleteTodo(id: String): Boolean = updateState { it.copy(todos = UserContentOperations.deleteTodo(it.todos, id)) }
+    fun toggleTodo(id: String): Boolean = mutateBool { current ->
+        if (current.todos.none { it.id == id }) null
+        else current.copy(todos = UserContentOperations.toggleTodo(current.todos, id))
+    }
+
+    fun deleteTodo(id: String): Boolean = mutateBool { current ->
+        if (current.todos.none { it.id == id }) null
+        else current.copy(todos = UserContentOperations.deleteTodo(current.todos, id))
+    }
     fun updateNoteText(text: String): Boolean = updateState { it.copy(noteText = text) }
     fun appendNoteText(text: String): Boolean =
         updateState { it.copy(noteText = if (it.noteText.isBlank()) text else "${it.noteText}\n$text") }

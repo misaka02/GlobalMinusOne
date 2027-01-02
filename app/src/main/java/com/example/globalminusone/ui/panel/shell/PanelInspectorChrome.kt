@@ -75,6 +75,7 @@ import com.example.globalminusone.ui.panel.PanelBackEffect
 import com.example.globalminusone.ui.panel.PanelOverlayRadii
 import com.example.globalminusone.ui.panel.PanelOverlayTokens
 import com.example.globalminusone.ui.panel.PeekCanvasOverlayBar
+import com.example.globalminusone.ui.panel.PortalLayerTier
 import com.example.globalminusone.ui.shared.GMO_DRAG_PEEK_DIM_ALPHA
 import com.example.globalminusone.ui.shared.GmoDragPeekState
 import com.example.globalminusone.ui.shared.LocalGmoDragPeek
@@ -104,7 +105,7 @@ internal fun InspectorSheetPortalHost(
     if (portal != null) {
         DisposableEffect(portal, portalKey, visible) {
             if (visible) {
-                portal.upsert(portalKey, animated = true) { latestContent() }
+                portal.upsert(portalKey, animated = true, tier = PortalLayerTier.FLOATING_OVERLAY, bringToFront = true) { latestContent() }
             } else if (portal.contains(portalKey)) {
                 portal.dismiss(portalKey)
             }
@@ -205,8 +206,14 @@ internal fun shouldCollapseEditStudioForSpatialMode(
 internal fun resolveSpatialPillAlpha(isDragging: Boolean): Float = if (isDragging) 0.14f else 0.96f
 
 internal fun resolveInspectorMaxHeightDp(screenHeightDp: Float, compactFit: Boolean, fallbackMaxDp: Float): Dp {
-    val target = if (compactFit) (screenHeightDp * 0.62f).coerceIn(300f, 520f) else fallbackMaxDp
-    return target.dp.coerceAtMost((screenHeightDp - 20f).coerceAtLeast(180f).dp)
+    val safeHeight = screenHeightDp.takeIf { it.isFinite() }?.coerceAtLeast(180f) ?: 640f
+    val maxAvailable = (safeHeight - 20f).coerceAtLeast(180f)
+    val target = when {
+        !compactFit -> fallbackMaxDp
+        safeHeight < 480f -> maxAvailable
+        else -> (safeHeight * 0.62f).coerceIn(300f, 520f)
+    }
+    return target.coerceAtMost(maxAvailable).dp
 }
 
 @Composable

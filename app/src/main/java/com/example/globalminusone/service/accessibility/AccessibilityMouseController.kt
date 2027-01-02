@@ -33,12 +33,19 @@ internal class AccessibilityMouseController(
     private val onBallRestoreFailure: () -> Unit,
     private val updateSourceLayout: (View, WindowManager.LayoutParams) -> Unit = { view, params ->
         windows.updateViewLayout(view, params)
-    }
+    },
+    private val touchSlopPx: Float? = null,
+    private val postDelayedAction: ((Runnable, Long) -> Unit)? = null,
+    private val removeCallbacksAction: ((Runnable) -> Unit)? = null,
+    private val readLayoutParams: (View) -> WindowManager.LayoutParams? = { it.layoutParams as? WindowManager.LayoutParams },
+    private val isViewAttached: (View) -> Boolean = { it.isAttachedToWindow },
+    private val readVisibility: (View) -> Int = { it.visibility },
+    private val writeVisibility: (View, Int) -> Unit = { v, vis -> v.visibility = vis }
 ) {
     var active: Boolean = false
         private set
-    private val handler = Handler(Looper.getMainLooper())
-    private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private val handler by lazy { Handler(Looper.getMainLooper()) }
+    private val slop by lazy { touchSlopPx ?: ViewConfiguration.get(context).scaledTouchSlop.toFloat() }
     private var ball: View? = null
     private var cursor: View? = null
     private var exitButton: View? = null
@@ -87,11 +94,13 @@ internal class AccessibilityMouseController(
         return true
     }
 
-    fun exit() {
+    fun exit() = exitInternal(ballRestoreAlreadyFailed = false)
+
+    private fun exitInternal(ballRestoreAlreadyFailed: Boolean) {
         cancelLongPress()
         clearClickCallbacks()
         clickSerial++
-        val restored = restoreBallTouchability()
+        val restored = if (ballRestoreAlreadyFailed) false else restoreBallTouchability()
         clickPending = false
         dismissExitButton()
         cursor?.let { runCatching { windows.removeViewImmediate(it) } }
@@ -142,7 +151,7 @@ internal class AccessibilityMouseController(
                         longPressed = true
                         showExitButton()
                     }
-                }.also { handler.postDelayed(it, ViewConfiguration.getLongPressTimeout().toLong()) }
+                }.also { scheduleDelayed(it, ViewConfiguration.getLongPressTimeout().toLong()) }
             }
             MotionEvent.ACTION_MOVE -> if (tracking) {
                 if (hypot(event.rawX - downX, event.rawY - downY) > slop) {
@@ -209,7 +218,7 @@ internal class AccessibilityMouseController(
         val path = Path().apply { moveTo(cursorX, cursorY) }
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0L, 60L)).build()
-        clickTimeout = Runnable { finishClick(serial) }.also { handler.postDelayed(it, 1000L) }
+        clickTimeout = Runnable { finishClick(serial) }.also { scheduleDelayed(it, 1000L) }
         // Give WindowManager a frame to apply NOT_TOUCHABLE before input injection.
         pendingDispatch = Runnable {
             pendingDispatch = null
@@ -228,7 +237,23 @@ internal class AccessibilityMouseController(
                 finishClick(serial)
                 toast("辅助服务未接受本次点击")
             }
-        }.also { handler.postDelayed(it, 48L) }
+        }.also { scheduleDelayed(it, 48L) }
+    }
+
+    internal fun finishClickForTest(serial: Int) = finishClick(serial)
+
+    internal fun seedPendingClickForTest(
+        source: View,
+        wasNotTouchable: Boolean = true,
+        serial: Int = 1,
+        visibilityBeforeClick: Int = View.VISIBLE
+    ) {
+        ball = source
+        active = true
+        clickPending = true
+        ballWasNotTouchable = wasNotTouchable
+        ballVisibilityBeforeClick = visibilityBeforeClick
+        clickSerial = serial
     }
 
     private fun finishClick(serial: Int) {
@@ -237,33 +262,40 @@ internal class AccessibilityMouseController(
         val restored = restoreBallTouchability()
         clickPending = false
         if (!restored) {
-            exit()
-            onBallRestoreFailure()
+            exitInternal(ballRestoreAlreadyFailed = true)
             return
         }
-        if (active && ball?.visibility == View.VISIBLE) cursor?.visibility = View.VISIBLE
+        if (active && ball?.let(readVisibility) == View.VISIBLE) cursor?.let { writeVisibility(it, View.VISIBLE) }
     }
 
     private fun restoreBallTouchability(): Boolean {
         val source = ball ?: return true
-        val params = source.layoutParams as? WindowManager.LayoutParams ?: return true
+        val params = readLayoutParams(source) ?: return true
         if (!clickPending && params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE == 0) return true
         params.flags = if (ballWasNotTouchable) params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
             else params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-        val restored = !source.isAttachedToWindow || runCatching { updateSourceLayout(source, params) }.isSuccess
-        if (clickPending) source.visibility = ballVisibilityBeforeClick
+        val restored = !isViewAttached(source) || runCatching { updateSourceLayout(source, params) }.isSuccess
+        if (clickPending) writeVisibility(source, ballVisibilityBeforeClick)
         return restored
     }
 
+    private fun scheduleDelayed(runnable: Runnable, delayMs: Long) {
+        postDelayedAction?.invoke(runnable, delayMs) ?: handler.postDelayed(runnable, delayMs)
+    }
+
+    private fun unschedule(runnable: Runnable) {
+        removeCallbacksAction?.invoke(runnable) ?: handler.removeCallbacks(runnable)
+    }
+
     private fun clearClickCallbacks() {
-        pendingDispatch?.let(handler::removeCallbacks)
-        clickTimeout?.let(handler::removeCallbacks)
+        pendingDispatch?.let(::unschedule)
+        clickTimeout?.let(::unschedule)
         pendingDispatch = null
         clickTimeout = null
     }
 
     private fun cancelLongPress() {
-        longPress?.let(handler::removeCallbacks)
+        longPress?.let(::unschedule)
         longPress = null
     }
 

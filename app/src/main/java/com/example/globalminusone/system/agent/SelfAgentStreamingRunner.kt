@@ -343,7 +343,7 @@ private suspend fun finishLoopSuccess(
     }
 }
 
-private fun executeToolStep(
+private suspend fun executeToolStep(
     cfg: AgentStreamConfig,
     llmHistory: MutableList<AiChatMessage>,
     replyText: String,
@@ -396,7 +396,7 @@ private fun parseToolCalls(nativeCalls: List<AiToolCallChunk>, text: String): Li
     if (nativeCalls.isNotEmpty()) nativeCalls.map { AgentToolCall(it.id, it.name, it.argumentsJson) }
     else AgentToolRegistry.parseFallbackToolCalls(text)
 
-private fun dispatchToolCall(
+private suspend fun dispatchToolCall(
     cfg: AgentStreamConfig,
     call: AgentToolCall,
     loopState: AgentToolLoopState
@@ -414,23 +414,28 @@ private fun dispatchToolCall(
     return runCatchingCancellable {
         if (spec.tier == AgentSafetyTier.READ_ONLY) {
             val currentPrivacy = cfg.privacyProvider()
-            val res = cfg.readToolExecutor?.invoke(call.name, args, currentPrivacy, loopState.attachment)
-                ?: SelfAgentReadTools.executeReadTool(
-                    checkNotNull(cfg.context) { "缺少 Context" },
-                    cfg.repo,
-                    currentPrivacy,
-                    call.name,
-                    args,
-                    loopState.attachment
-                )
+            val res = withContext(cfg.ioDispatcher) {
+                cfg.readToolExecutor?.invoke(call.name, args, currentPrivacy, loopState.attachment)
+                    ?: SelfAgentReadTools.executeReadTool(
+                        checkNotNull(cfg.context) { "缺少 Context" },
+                        cfg.repo,
+                        currentPrivacy,
+                        call.name,
+                        args,
+                        loopState.attachment
+                    )
+            }
             loopState.traces += AgentToolExecutionTrace(call.name, "已读取 (${res.length} chars)")
             res
         } else {
-            val filesDir = cfg.customCardFilesDir ?: checkNotNull(cfg.context) { "缺少 Context" }.filesDir
-            val staged = SelfAgentWriteTools.stageWriteAction(
-                filesDir, cfg.repo, call.name, args, cfg.context,
-                stagedUnlocksLayout = SelfAgentContextOptimizer.hasStagedLayoutUnlock(loopState.stagedActions)
-            )
+            val stagedUnlocksLayout = SelfAgentContextOptimizer.hasStagedLayoutUnlock(loopState.stagedActions)
+            val staged = withContext(cfg.ioDispatcher) {
+                val filesDir = cfg.customCardFilesDir ?: checkNotNull(cfg.context) { "缺少 Context" }.filesDir
+                SelfAgentWriteTools.stageWriteAction(
+                    filesDir, cfg.repo, call.name, args, cfg.context,
+                    stagedUnlocksLayout = stagedUnlocksLayout
+                )
+            }
             val action = staged.pendingAction
             if (action != null) {
                 loopState.stagedActions += action
@@ -463,7 +468,7 @@ private fun extractToolErrorSummary(outputJson: String): String {
 internal fun shouldAttemptFallbackCardExtraction(userText: String, hasStagedActions: Boolean): Boolean =
     !hasStagedActions && AgentPromptBuilder.shouldIncludeCustomCardGuide(userText)
 
-private fun tryStageFallbackCardFromReply(
+private suspend fun tryStageFallbackCardFromReply(
     cfg: AgentStreamConfig,
     replyText: String,
     loopState: AgentToolLoopState
@@ -481,7 +486,7 @@ private fun tryStageFallbackCardFromReply(
     )
 }
 
-private fun stageFallbackCardBlock(cfg: AgentStreamConfig, block: String): PendingAgentAction? {
+private suspend fun stageFallbackCardBlock(cfg: AgentStreamConfig, block: String): PendingAgentAction? {
     val isHtml = block.contains("gmo-manifest", ignoreCase = true)
     val obj = if (!isHtml) runCatchingCancellable { streamArgsJson.parseToJsonElement(block) as? JsonObject }.getOrNull() else null
     val isCardJson = obj != null && obj["manifest"] is JsonObject && (obj["spec"] != null || obj["runtime"] != null)
@@ -490,7 +495,9 @@ private fun stageFallbackCardBlock(cfg: AgentStreamConfig, block: String): Pendi
         put("code", block)
         put("format", if (isHtml) "html" else "json")
     }
-    val filesDir = cfg.customCardFilesDir ?: checkNotNull(cfg.context) { "缺少 Context" }.filesDir
-    return SelfAgentWriteTools.stageWriteAction(filesDir, cfg.repo, AgentToolRegistry.TOOL_BUILD_CUSTOM_CARD, args)
-        .pendingAction
+    return withContext(cfg.ioDispatcher) {
+        val filesDir = cfg.customCardFilesDir ?: checkNotNull(cfg.context) { "缺少 Context" }.filesDir
+        SelfAgentWriteTools.stageWriteAction(filesDir, cfg.repo, AgentToolRegistry.TOOL_BUILD_CUSTOM_CARD, args)
+            .pendingAction
+    }
 }

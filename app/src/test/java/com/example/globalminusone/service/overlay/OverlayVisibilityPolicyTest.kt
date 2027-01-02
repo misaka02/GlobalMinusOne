@@ -60,10 +60,10 @@ class OverlayVisibilityPolicyTest {
 
     @Test
     fun suspensionBallEdgeSnapSnapsToNearestEdgeWhenEnabled() {
-        assertFalse(OverlayVisibilityPolicy.snapSuspensionBallXPercent(0.28f, snapToEdge = false) == 0.02f)
-        assertTrue(OverlayVisibilityPolicy.snapSuspensionBallXPercent(0.28f, snapToEdge = true) == 0.02f)
-        assertTrue(OverlayVisibilityPolicy.snapSuspensionBallXPercent(0.50f, snapToEdge = true) == 0.98f)
-        assertTrue(OverlayVisibilityPolicy.snapSuspensionBallXPercent(0.75f, snapToEdge = true) == 0.98f)
+        assertFalse(OverlayVisibilityPolicy.snapSuspensionBallXPercent(0.28f, snapToEdge = false) == 0.0f)
+        assertTrue(OverlayVisibilityPolicy.snapSuspensionBallXPercent(0.28f, snapToEdge = true) == 0.0f)
+        assertTrue(OverlayVisibilityPolicy.snapSuspensionBallXPercent(0.50f, snapToEdge = true) == 1.0f)
+        assertTrue(OverlayVisibilityPolicy.snapSuspensionBallXPercent(0.75f, snapToEdge = true) == 1.0f)
     }
 
     @Test

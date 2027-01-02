@@ -189,13 +189,21 @@ internal fun loadAgentPrivacyPrefs(context: Context): AgentPrivacySettings {
     )
 }
 
-internal fun saveAgentPrivacyPrefs(context: Context, next: AgentPrivacySettings) {
-    com.example.globalminusone.data.storage.AppPrefs.open(
+internal fun saveAgentPrivacyPrefs(context: Context, next: AgentPrivacySettings): Boolean {
+    val committed = com.example.globalminusone.data.storage.AppPrefs.open(
         context,
         com.example.globalminusone.data.storage.AppPrefs.AI_AGENT_PRIVACY
     ).edit()
         .putBoolean("allow_notes", next.allowReadNotes).putBoolean("allow_clipboard", next.allowReadClipboard)
-        .putBoolean("allow_todos", next.allowReadTodos).putBoolean("allow_stash", next.allowReadStash).apply()
+        .putBoolean("allow_todos", next.allowReadTodos).putBoolean("allow_stash", next.allowReadStash).commit()
+    if (!committed) {
+        AppRuntimeLogStore.warn(
+            RuntimeLogCategory.AI_AGENT,
+            "AGENT_PRIVACY_PREFS_COMMIT_FAIL",
+            "AI 管家模块隐私权限同步写盘失败"
+        )
+    }
+    return committed
 }
 
 internal fun logAndBuildCrashBubble(cur: AgentChatUiMessage, error: Throwable): AgentChatUiMessage {

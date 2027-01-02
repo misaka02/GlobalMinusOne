@@ -44,8 +44,11 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.ScenarioModeItem
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.policy.PanelOpenPageChoice
 import com.example.globalminusone.data.policy.ScenarioPodChoice
 import com.example.globalminusone.data.policy.ScenarioSystemCondition
@@ -82,16 +85,32 @@ internal fun AppPickerDialog(
     var searchQuery by remember { mutableStateOf("") }
     var appList by remember { mutableStateOf<List<AppItemInfo>>(emptyList()) }
     var loadingApps by remember { mutableStateOf(true) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var loadRetryNonce by remember { mutableLongStateOf(0L) }
 
-    LaunchedEffect(context) {
+    LaunchedEffect(context, loadRetryNonce) {
         loadingApps = true
-        val installed = AppAndIntentLauncher.getInstalledApps(context)
-        appList = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-            installed.map { AppItemInfo(packageName = it.packageName, label = it.label) }
-                .distinctBy { it.packageName }
-                .sortedBy { it.label }
+        loadError = null
+        try {
+            val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatchingCancellable {
+                    normalizeScenarioAppCatalog(AppAndIntentLauncher.getInstalledApps(context))
+                        .map { AppItemInfo(packageName = it.packageName, label = it.label) }
+                }
+            }
+            loaded.onSuccess { list ->
+                appList = list
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.OVERLAY,
+                    "APP_PICKER_LOAD_FAIL",
+                    err.message ?: err.javaClass.simpleName
+                )
+                loadError = "读取应用列表失败，请重试"
+            }
+        } finally {
+            loadingApps = false
         }
-        loadingApps = false
     }
 
     var selectedOnly by remember { mutableStateOf(false) }
@@ -152,6 +171,17 @@ internal fun AppPickerDialog(
             if (loadingApps) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                     Text("正在加载应用列表…", fontSize = 13.sp, color = colors.textSecondary)
+                }
+            } else if (loadError != null) {
+                Column(
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(loadError.orEmpty(), fontSize = 13.sp, color = colors.destructive)
+                    TextButton(onClick = { loadRetryNonce++ }) {
+                        Text("重新加载", color = colors.accentText)
+                    }
                 }
             } else if (filtered.isEmpty()) {
                 Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -228,6 +258,87 @@ internal fun scenarioRuleToDraft(rule: ScenarioModeItem): ScenarioRuleDraft = Sc
 internal fun scenarioRuleListItemKey(index: Int, item: ScenarioModeItem): String =
     "${item.packageName}::${item.systemCondition.name}#$index"
 
+internal fun normalizeScenarioAppCatalog(raw: List<InstalledAppInfo>): List<InstalledAppInfo> {
+    val byPackage = LinkedHashMap<String, InstalledAppInfo>(raw.size)
+    for (entry in raw) {
+        val pkg = entry.packageName.trim()
+        if (pkg.isEmpty()) continue
+        val label = entry.label.trim().ifBlank { pkg }
+        val normalized = if (pkg == entry.packageName && label == entry.label) entry else entry.copy(packageName = pkg, label = label)
+        val existing = byPackage[pkg]
+        if (existing == null || (existing.label == pkg && label != pkg)) {
+            byPackage[pkg] = normalized
+        }
+    }
+    return byPackage.values.sortedWith(
+        compareBy<InstalledAppInfo>({ it.label.lowercase(java.util.Locale.ROOT) }, { it.packageName })
+    )
+}
+
+internal fun buildScenarioAppLazyKeys(apps: List<InstalledAppInfo>): List<String> {
+    val seen = HashMap<String, Int>(apps.size)
+    return apps.map { app ->
+        val base = app.packageName.trim().ifEmpty { app.label.ifBlank { "app" } }
+        val count = seen[base] ?: 0
+        seen[base] = count + 1
+        if (count == 0) base else "$base#$count"
+    }
+}
+
+internal fun hasScenarioDraftUnsavedChanges(
+    initial: ScenarioRuleDraft,
+    current: ScenarioRuleDraft
+): Boolean =
+    initial.selectedApp?.packageName != current.selectedApp?.packageName ||
+        initial.useAllApps != current.useAllApps ||
+        initial.volume.toInt() != current.volume.toInt() ||
+        initial.brightness.toInt() != current.brightness.toInt() ||
+        initial.enabled != current.enabled ||
+        initial.targetPageId != current.targetPageId ||
+        initial.targetPodComponentId != current.targetPodComponentId ||
+        initial.triggerProtection != current.triggerProtection ||
+        initial.systemCondition != current.systemCondition
+
+private fun describeScenarioRuleKey(
+    packageName: String,
+    appLabel: String,
+    condition: ScenarioSystemCondition
+): String {
+    val targetLabel = if (packageName == "*") "全局" else appLabel.ifBlank { packageName }
+    return if (condition == ScenarioSystemCondition.ANY) targetLabel else "$targetLabel · ${condition.label}"
+}
+
+internal fun buildScenarioCollisionConfirmMessage(
+    existing: List<ScenarioModeItem>,
+    replacement: ScenarioModeItem,
+    editingOriginalKey: Pair<String, ScenarioSystemCondition>?
+): String? {
+    val newKey = replacement.packageName to replacement.systemCondition
+    if (editingOriginalKey != null && newKey == editingOriginalKey) return null
+    val collided = existing.firstOrNull { (it.packageName to it.systemCondition) == newKey } ?: return null
+    val targetDesc = describeScenarioRuleKey(collided.packageName, collided.appLabel, collided.systemCondition)
+    if (editingOriginalKey == null) {
+        return "已存在「$targetDesc」的同条件规则，保存将覆盖原规则配置。"
+    }
+    val originalRule = existing.firstOrNull { (it.packageName to it.systemCondition) == editingOriginalKey }
+    val origDesc = if (originalRule != null) {
+        describeScenarioRuleKey(originalRule.packageName, originalRule.appLabel, originalRule.systemCondition)
+    } else {
+        describeScenarioRuleKey(editingOriginalKey.first, editingOriginalKey.first, editingOriginalKey.second)
+    }
+    return "您正在将原规则「$origDesc」改为「$targetDesc」，但目标条件已存在规则「$targetDesc」。继续保存将同时移除原规则并覆盖目标规则（合并为 1 条），确定继续吗？"
+}
+
+private enum class ScenarioDiscardAction {
+    RETURN_TO_LIST,
+    CLOSE_DIALOG
+}
+
+private data class PendingScenarioOverwrite(
+    val replacement: ScenarioModeItem,
+    val message: String
+)
+
 internal fun applyScenarioRuleWriteOutcome(
     saved: Boolean,
     onSuccess: () -> Unit,
@@ -251,6 +362,86 @@ internal fun upsertScenarioRuleList(
 }
 
 @Composable
+private fun rememberScenarioAppCatalog(
+    context: android.content.Context,
+    active: Boolean
+): Triple<List<InstalledAppInfo>, Boolean, Pair<String?, () -> Unit>> {
+    var apps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
+    var loadingApps by remember { mutableStateOf(false) }
+    var appsLoadError by remember { mutableStateOf<String?>(null) }
+    var appsRetryNonce by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(active, appsRetryNonce) {
+        if (!active || (apps.isNotEmpty() && appsLoadError == null)) return@LaunchedEffect
+        loadingApps = true
+        appsLoadError = null
+        try {
+            val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatchingCancellable {
+                    normalizeScenarioAppCatalog(AppAndIntentLauncher.getInstalledApps(context))
+                }
+            }
+            loaded.onSuccess { list ->
+                apps = list
+            }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.OVERLAY,
+                    "SCENARIO_APP_LOAD_FAIL",
+                    err.message ?: err.javaClass.simpleName
+                )
+                appsLoadError = "读取应用列表失败，请重试"
+            }
+        } finally {
+            loadingApps = false
+        }
+    }
+    return Triple(apps, loadingApps, appsLoadError to { appsRetryNonce++ })
+}
+
+@androidx.compose.runtime.Stable
+private class ScenarioModeFormController {
+    var editingForm by mutableStateOf(false)
+    var editingOriginalKey by mutableStateOf<Pair<String, ScenarioSystemCondition>?>(null)
+    var initialDraft by mutableStateOf(ScenarioRuleDraft())
+    var draft by mutableStateOf(ScenarioRuleDraft())
+    var pendingDiscardAction by mutableStateOf<ScenarioDiscardAction?>(null)
+
+    val isEditingExisting: Boolean get() = editingForm && editingOriginalKey != null
+
+    fun openNew() {
+        editingOriginalKey = null
+        ScenarioRuleDraft().also { initialDraft = it; draft = it }
+        editingForm = true
+    }
+
+    fun openEdit(target: ScenarioModeItem) {
+        editingOriginalKey = target.packageName to target.systemCondition
+        scenarioRuleToDraft(target).also { initialDraft = it; draft = it }
+        editingForm = true
+    }
+
+    fun resetToList() {
+        editingForm = false
+        editingOriginalKey = null
+        initialDraft = ScenarioRuleDraft()
+        draft = ScenarioRuleDraft()
+        pendingDiscardAction = null
+    }
+
+    fun executeDiscard(action: ScenarioDiscardAction, onDismiss: () -> Unit) {
+        if (action == ScenarioDiscardAction.RETURN_TO_LIST) resetToList() else onDismiss()
+    }
+
+    fun requestDiscard(action: ScenarioDiscardAction, onDismiss: () -> Unit) {
+        if (!editingForm || !hasScenarioDraftUnsavedChanges(initialDraft, draft)) {
+            executeDiscard(action, onDismiss)
+        } else {
+            pendingDiscardAction = action
+        }
+    }
+}
+
+@Composable
 internal fun ScenarioModeManageDialog(
     repository: MinusOneRepository,
     onDismiss: () -> Unit
@@ -264,101 +455,87 @@ internal fun ScenarioModeManageDialog(
     val pageLabels = remember(pageChoices) { pageChoices.associate { it.pageId to it.label } }
     val podChoices = remember(pages) { buildScenarioPodChoices(pages) }
     val podLabels = remember(podChoices) { podChoices.associate { it.componentId to it.label } }
-    var editingForm by remember { mutableStateOf(false) }
-    var editingOriginalKey by remember { mutableStateOf<Pair<String, ScenarioSystemCondition>?>(null) }
-    var apps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
-    var loadingApps by remember { mutableStateOf(false) }
-    var draft by remember { mutableStateOf(ScenarioRuleDraft()) }
-
-    LaunchedEffect(editingForm) {
-        if (editingForm && apps.isEmpty()) {
-            loadingApps = true
-            apps = AppAndIntentLauncher.getInstalledApps(context)
-            loadingApps = false
-        }
-    }
-
+    val form = remember { ScenarioModeFormController() }
     var pendingDeleteRule by remember { mutableStateOf<ScenarioModeItem?>(null) }
-    var pendingOverwriteRule by remember { mutableStateOf<ScenarioModeItem?>(null) }
+    var pendingOverwrite by remember { mutableStateOf<PendingScenarioOverwrite?>(null) }
+    val (apps, loadingApps, errorAndRetry) = rememberScenarioAppCatalog(context, form.editingForm)
+
     fun commitRule(newRule: ScenarioModeItem) {
-        val originalKey = editingOriginalKey
         val saved = repository.updateAdvancedConfig { cfg ->
-            cfg.copy(scenarioModes = upsertScenarioRuleList(cfg.scenarioModes, newRule, originalKey))
+            cfg.copy(scenarioModes = upsertScenarioRuleList(cfg.scenarioModes, newRule, form.editingOriginalKey))
         }
         applyScenarioRuleWriteOutcome(
             saved = saved,
-            onSuccess = {
-                editingForm = false
-                editingOriginalKey = null
-                draft = ScenarioRuleDraft()
-            },
+            onSuccess = form::resetToList,
             onFailure = {
                 Toast.makeText(context, "保存情景规则失败（可能布局已锁定或存储受限）", Toast.LENGTH_SHORT).show()
             }
         )
     }
 
-    fun toggleScenarioRuleEnabled(target: ScenarioModeItem, enabled: Boolean) {
-        toggleScenarioRuleWithFeedback(context, repository, target, enabled)
-    }
-
     fun handleSaveDraft() {
-        val newRule = buildScenarioRuleFromDraft(draft) ?: return
-        val newKey = newRule.packageName to newRule.systemCondition
-        val collides = scenarioModes.any { (it.packageName to it.systemCondition) == newKey && newKey != editingOriginalKey }
-        if (collides) pendingOverwriteRule = newRule else commitRule(newRule)
+        val newRule = buildScenarioRuleFromDraft(form.draft) ?: return
+        val collisionMsg = buildScenarioCollisionConfirmMessage(scenarioModes, newRule, form.editingOriginalKey)
+        if (collisionMsg != null) pendingOverwrite = PendingScenarioOverwrite(newRule, collisionMsg) else commitRule(newRule)
     }
 
-    val isEditingExisting = editingForm && editingOriginalKey != null
     WorkspaceDialogFrame(
-        title = resolveScenarioDialogTitle(editingForm, isEditingExisting),
-        subtitle = if (editingForm) "设置应用专属音量、亮度、呼出页与浮舱" else "进入指定应用自动调节亮度、音量与默认页",
-        onDismiss = onDismiss,
-        dismissOnClickOutside = !editingForm,
+        title = resolveScenarioDialogTitle(form.editingForm, form.isEditingExisting),
+        subtitle = if (form.editingForm) "设置应用专属音量、亮度、呼出页与浮舱" else "进入指定应用自动调节亮度、音量与默认页",
+        onDismiss = { form.requestDiscard(ScenarioDiscardAction.CLOSE_DIALOG, onDismiss) },
+        dismissOnClickOutside = !form.editingForm,
         dismissButton = {
-            ScenarioDialogDismissAction(editingForm, colors.textSecondary, colors.surfaceControl, colors.textPrimary) {
-                editingOriginalKey = null
-                draft = ScenarioRuleDraft()
-                editingForm = !editingForm
+            ScenarioDialogDismissAction(form.editingForm, colors.textSecondary, colors.surfaceControl, colors.textPrimary) {
+                if (form.editingForm) {
+                    form.requestDiscard(ScenarioDiscardAction.RETURN_TO_LIST, onDismiss)
+                } else {
+                    form.openNew()
+                }
             }
         },
         confirmButton = {
             ScenarioDialogConfirmAction(
-                addingRule = editingForm,
-                isEditingExisting = isEditingExisting,
-                draft = draft,
+                addingRule = form.editingForm,
+                isEditingExisting = form.isEditingExisting,
+                draft = form.draft,
                 colors = colors,
                 onDismiss = onDismiss,
                 onSaveDraft = ::handleSaveDraft
             )
         }
     ) {
-        if (editingForm) {
-            ScenarioRuleAddContent(apps, loadingApps, pageChoices, podChoices, draft) { draft = it }
+        if (form.editingForm) {
+            ScenarioRuleAddContent(
+                apps = apps,
+                loadingApps = loadingApps,
+                loadError = errorAndRetry.first,
+                onRetryLoadApps = errorAndRetry.second,
+                pageChoices = pageChoices,
+                podChoices = podChoices,
+                draft = form.draft,
+                onDraftChange = { form.draft = it }
+            )
         } else {
             ScenarioRuleListContent(
                 list = scenarioModes,
                 pageLabels = pageLabels,
                 podLabels = podLabels,
-                onToggleEnabled = ::toggleScenarioRuleEnabled,
-                onEdit = { target ->
-                    editingOriginalKey = target.packageName to target.systemCondition
-                    draft = scenarioRuleToDraft(target)
-                    editingForm = true
-                },
+                onToggleEnabled = { target, enabled -> toggleScenarioRuleWithFeedback(context, repository, target, enabled) },
+                onEdit = form::openEdit,
                 onDelete = { pendingDeleteRule = it }
             )
         }
     }
     ScenarioRuleConfirmDialogs(
         pendingDelete = pendingDeleteRule,
-        pendingOverwrite = pendingOverwriteRule,
+        pendingOverwrite = pendingOverwrite,
+        pendingDiscard = form.pendingDiscardAction,
         onDismissDelete = { pendingDeleteRule = null },
-        onConfirmDelete = { target ->
-            deleteScenarioRuleWithFeedback(context, repository, target)
-        },
-        onDismissOverwrite = { pendingOverwriteRule = null },
-        onConfirmOverwrite = ::commitRule
+        onConfirmDelete = { target -> deleteScenarioRuleWithFeedback(context, repository, target) },
+        onDismissOverwrite = { pendingOverwrite = null },
+        onConfirmOverwrite = ::commitRule,
+        onDismissDiscard = { form.pendingDiscardAction = null },
+        onConfirmDiscard = { action -> form.executeDiscard(action, onDismiss) }
     )
 }
 
@@ -462,11 +639,14 @@ private fun ScenarioDialogConfirmAction(
 @Composable
 private fun ScenarioRuleConfirmDialogs(
     pendingDelete: ScenarioModeItem?,
-    pendingOverwrite: ScenarioModeItem?,
+    pendingOverwrite: PendingScenarioOverwrite?,
+    pendingDiscard: ScenarioDiscardAction?,
     onDismissDelete: () -> Unit,
     onConfirmDelete: (ScenarioModeItem) -> Unit,
     onDismissOverwrite: () -> Unit,
-    onConfirmOverwrite: (ScenarioModeItem) -> Unit
+    onConfirmOverwrite: (ScenarioModeItem) -> Unit,
+    onDismissDiscard: () -> Unit,
+    onConfirmDiscard: (ScenarioDiscardAction) -> Unit
 ) {
     pendingDelete?.let { target ->
         WorkspaceConfirmDialog(
@@ -480,16 +660,28 @@ private fun ScenarioRuleConfirmDialogs(
             onDismiss = onDismissDelete
         )
     }
-    pendingOverwrite?.let { replacement ->
+    pendingOverwrite?.let { overwrite ->
         WorkspaceConfirmDialog(
             spec = GmoConfirmSpec(
                 title = "覆盖已有情景规则？",
-                message = "已存在「${replacement.appLabel}」的同条件规则，保存将覆盖原规则配置。",
+                message = overwrite.message,
                 confirmLabel = "确认覆盖",
                 destructive = true,
-                onConfirm = { onConfirmOverwrite(replacement) }
+                onConfirm = { onConfirmOverwrite(overwrite.replacement) }
             ),
             onDismiss = onDismissOverwrite
+        )
+    }
+    pendingDiscard?.let { action ->
+        WorkspaceConfirmDialog(
+            spec = GmoConfirmSpec(
+                title = "放弃未保存的修改？",
+                message = "当前情景规则有未保存的编辑内容，离开后将丢失这些修改。",
+                confirmLabel = "确认放弃",
+                destructive = true,
+                onConfirm = { onConfirmDiscard(action) }
+            ),
+            onDismiss = onDismissDiscard
         )
     }
 }
@@ -569,17 +761,21 @@ private fun ScenarioRuleDraftControls(
 private fun ScenarioRuleAddContent(
     apps: List<InstalledAppInfo>,
     loadingApps: Boolean,
+    loadError: String?,
+    onRetryLoadApps: () -> Unit,
     pageChoices: List<PanelOpenPageChoice>,
     podChoices: List<ScenarioPodChoice>,
     draft: ScenarioRuleDraft,
     onDraftChange: (ScenarioRuleDraft) -> Unit
 ) {
     val colors = GmoTheme.colors
-    val filteredApps = remember(draft.query, apps) {
+    val deduplicatedApps = remember(apps) { normalizeScenarioAppCatalog(apps) }
+    val filteredApps = remember(draft.query, deduplicatedApps) {
         val q = draft.query.trim()
-        if (q.isEmpty()) apps
-        else apps.filter { it.label.contains(q, ignoreCase = true) || it.packageName.contains(q, ignoreCase = true) }
+        if (q.isEmpty()) deduplicatedApps
+        else deduplicatedApps.filter { it.label.contains(q, ignoreCase = true) || it.packageName.contains(q, ignoreCase = true) }
     }
+    val itemKeys = remember(filteredApps) { buildScenarioAppLazyKeys(filteredApps) }
     LazyColumn(
         modifier = Modifier.fillMaxWidth().heightIn(max = 520.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -593,12 +789,24 @@ private fun ScenarioRuleAddContent(
                     Text("正在加载应用列表…", fontSize = 13.sp, color = colors.textSecondary)
                 }
             }
+            loadError != null -> item(key = "apps_error") {
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(loadError, fontSize = 12.5.sp, color = colors.destructive)
+                    TextButton(onClick = onRetryLoadApps) {
+                        Text("重新加载", color = colors.accentText)
+                    }
+                }
+            }
             filteredApps.isEmpty() -> item(key = "apps_empty") {
                 Box(Modifier.fillMaxWidth().padding(vertical = 16.dp), contentAlignment = Alignment.Center) {
                     Text("未找到匹配应用", fontSize = 12.sp, color = colors.textSecondary)
                 }
             }
-            else -> items(filteredApps, key = { it.packageName }) { app ->
+            else -> itemsIndexed(filteredApps, key = { idx, _ -> itemKeys[idx] }) { _, app ->
                 WorkspaceDialogChoiceRow(
                     label = app.label, subtitle = app.packageName,
                     selected = draft.selectedApp?.packageName == app.packageName,

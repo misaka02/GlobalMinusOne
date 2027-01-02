@@ -146,6 +146,20 @@ private fun saveSpotlightPrefixEntry(
     return saved
 }
 
+internal fun resolveSpotlightLabelError(
+    prefixInput: String,
+    labelInput: String,
+    templateInput: String,
+    attemptedSubmit: Boolean,
+    validation: SpotlightPrefixValidationResult
+): String? {
+    val shouldReveal = attemptedSubmit ||
+        labelInput.isNotEmpty() ||
+        prefixInput.isNotBlank() ||
+        templateInput.isNotBlank()
+    return if (shouldReveal) validation.labelError else null
+}
+
 @Composable
 private fun SpotlightPrefixFormSection(
     prefixInput: String,
@@ -162,7 +176,13 @@ private fun SpotlightPrefixFormSection(
 ) {
     val colors = GmoTheme.colors
     val showPrefixErr = if (attemptedSubmit || prefixInput.isNotEmpty()) validation.prefixError else null
-    val showLabelErr = if (attemptedSubmit) validation.labelError else null
+    val showLabelErr = resolveSpotlightLabelError(
+        prefixInput = prefixInput,
+        labelInput = labelInput,
+        templateInput = templateInput,
+        attemptedSubmit = attemptedSubmit,
+        validation = validation
+    )
     val showTemplateErr = if (attemptedSubmit || templateInput.isNotEmpty()) validation.templateError else null
     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         com.example.globalminusone.ui.shared.GmoTextField(

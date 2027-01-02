@@ -71,6 +71,32 @@ internal data class DuplicateGroupSlice(
     val nextExpandCount: Int
 )
 
+internal data class DuplicateSectionEmptyPresentation(
+    val showTruncationBanner: Boolean,
+    val truncationSummary: String?,
+    val emptyCardText: String
+)
+
+internal fun formatDuplicateTruncationDetail(reasons: List<String>): String =
+    reasons.joinToString("；").ifBlank { "已达单次查重上限，仅展示高优先结果" }
+
+internal fun resolveDuplicateEmptyPresentation(
+    truncated: Boolean,
+    reasons: List<String>
+): DuplicateSectionEmptyPresentation = if (truncated) {
+    DuplicateSectionEmptyPresentation(
+        showTruncationBanner = true,
+        truncationSummary = "结果已截断：${formatDuplicateTruncationDetail(reasons)}",
+        emptyCardText = "已扫描样本内暂无待清理重复项；因查重已触达上限，未检查部分仍可能存在重复文件，请缩小目录范围或重新查重。"
+    )
+} else {
+    DuplicateSectionEmptyPresentation(
+        showTruncationBanner = false,
+        truncationSummary = null,
+        emptyCardText = "很干净！未发现内容相同的重复冗余文件。"
+    )
+}
+
 internal fun deduplicateAnalyzerEntries(entries: List<BrowserEntry>): List<BrowserEntry> {
     if (entries.size <= 1) return entries
     val seen = HashSet<String>(entries.size)
@@ -325,8 +351,19 @@ internal fun LazyListScope.analyzerDuplicatesSection(
         groups == null && !busy -> item(key = "dup-idle") {
             Text("点击「重新查重」开始检测重复文件。", fontSize = 12.sp, color = palette.textSecondary)
         }
-        groups != null && groups.isEmpty() -> item(key = "dup-clean") {
-            AnalyzerEmptyCard("很干净！未发现内容相同的重复冗余文件。", palette)
+        groups != null && groups.isEmpty() -> {
+            val emptyPresentation = resolveDuplicateEmptyPresentation(
+                truncated = analyzer.duplicateTruncated.value,
+                reasons = analyzer.duplicateTruncationReasons.value
+            )
+            if (emptyPresentation.showTruncationBanner && emptyPresentation.truncationSummary != null) {
+                item(key = "dup-truncated-empty-banner") {
+                    AnalyzerDuplicatesTruncationBanner(emptyPresentation.truncationSummary)
+                }
+            }
+            item(key = "dup-clean") {
+                AnalyzerEmptyCard(emptyPresentation.emptyCardText, palette)
+            }
         }
         groups != null -> {
             val distinctGroups = deduplicateDuplicateGroups(groups)
@@ -377,15 +414,20 @@ private fun AnalyzerDuplicatesHeaderRow(
             onClick = {
                 analyzer.selecting.value = false
                 analyzer.selected.value = emptySet()
-                analyzer.duplicateGroups.value = null
+                analyzer.publishDuplicateScan(null)
                 onRunTask(false) {
                     val found = currentTaskIO {
-                        manager.findDuplicateFiles(current, force = true) {
+                        manager.findDuplicateFilesDetailed(current, force = true) {
                             currentTaskProgress("查重 ${it.visited} 项：${it.current}")
                         }
                     }
-                    analyzer.duplicateGroups.value = found
-                    if (found.isEmpty()) onSetNotice("未发现完全相同的重复文件")
+                    analyzer.publishDuplicateScan(found)
+                    if (found.groups.isEmpty()) {
+                        onSetNotice(
+                            if (found.truncated) "在查重上限范围内未发现完全相同的重复文件"
+                            else "未发现完全相同的重复文件"
+                        )
+                    }
                 }
             },
             enabled = !busy,
@@ -407,28 +449,56 @@ private fun AnalyzerDuplicatesSummaryBanner(
 ) {
     val gmo = GmoTheme.colors
     val totalWasted = groups.sumOf { it.wastedBytes }
+    val truncated = analyzer.duplicateTruncated.value
+    val reasons = analyzer.duplicateTruncationReasons.value
     Surface(
         shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
         color = gmo.accentSoft,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                "发现 ${groups.size} 组重复 · 可释放 ${fileBytes(totalWasted)}",
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 12.sp,
-                color = gmo.accentText,
-                modifier = Modifier.weight(1f)
-            )
-            TextButton(
-                onClick = {
-                    analyzer.selecting.value = !analyzer.selecting.value
-                    if (!analyzer.selecting.value) analyzer.selected.value = emptySet()
-                },
-                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                modifier = Modifier.height(28.dp)
-            ) { Text(if (analyzer.selecting.value) "退出多选" else "多选", fontSize = 11.5.sp, color = gmo.accentText) }
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "发现 ${groups.size} 组重复 · 可释放 ${fileBytes(totalWasted)}",
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    color = gmo.accentText,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = {
+                        analyzer.selecting.value = !analyzer.selecting.value
+                        if (!analyzer.selecting.value) analyzer.selected.value = emptySet()
+                    },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    modifier = Modifier.height(28.dp)
+                ) { Text(if (analyzer.selecting.value) "退出多选" else "多选", fontSize = 11.5.sp, color = gmo.accentText) }
+            }
+            if (truncated) {
+                Text(
+                    "结果已截断：${formatDuplicateTruncationDetail(reasons)}",
+                    fontSize = 11.sp,
+                    color = gmo.textSecondary
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun AnalyzerDuplicatesTruncationBanner(summary: String) {
+    val gmo = GmoTheme.colors
+    Surface(
+        shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
+        color = gmo.accentSoft,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Text(
+            text = summary,
+            fontSize = 11.sp,
+            color = gmo.accentText,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+        )
     }
 }
 

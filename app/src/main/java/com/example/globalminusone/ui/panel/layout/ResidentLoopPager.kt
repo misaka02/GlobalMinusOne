@@ -462,7 +462,9 @@ internal fun rememberResidentLoopPagerState(initialRealPage: Int, pageCount: Int
     val state = remember {
         ResidentLoopPagerState(initialRealPage = initialRealPage, pageCount = normalizedCount)
     }
-    state.updatePageCount(normalizedCount)
+    SideEffect {
+        state.updatePageCount(normalizedCount)
+    }
     return state
 }
 
@@ -474,6 +476,7 @@ internal fun ResidentLoopPager(
     pageSwitchMs: Int,
     userScrollEnabled: Boolean,
     modifier: Modifier = Modifier,
+    pageCount: Int = state.pageCount,
     canScrollNow: () -> Boolean = { userScrollEnabled },
     pageContent: @Composable (realPageIndex: Int) -> Unit
 ) {
@@ -502,9 +505,10 @@ internal fun ResidentLoopPager(
             }
     }
 
+    val renderPageCount = pageCount.coerceAtLeast(1)
     Layout(
         content = {
-            for (realIndex in 0 until state.pageCount) {
+            for (realIndex in 0 until renderPageCount) {
                 key(pageKey(realIndex)) {
                     pageContent(realIndex)
                 }
@@ -516,7 +520,7 @@ internal fun ResidentLoopPager(
             .scrollable(
                 state = state.scrollableState,
                 orientation = Orientation.Horizontal,
-                enabled = userScrollEnabled && state.pageCount > 1,
+                enabled = userScrollEnabled && renderPageCount > 1,
                 reverseDirection = reverseDirection,
                 flingBehavior = flingBehavior
             )

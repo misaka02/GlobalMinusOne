@@ -94,6 +94,15 @@ private data class PodExactInputTarget(
     val onApply: (Int) -> Unit
 )
 
+internal fun normalizeFloatingPodHexInput(raw: String): String =
+    raw.trim().take(7)
+
+internal fun applyFloatingPodHexChange(raw: String, currentColor: Long?): Pair<String, Long?> {
+    val normalized = normalizeFloatingPodHexInput(raw)
+    val nextColor = if (normalized.isBlank()) null else parseRgbHexColor(normalized) ?: currentColor
+    return normalized to nextColor
+}
+
 internal fun isFloatingPodHexInputInvalid(input: String): Boolean =
     input.isNotBlank() && parseRgbHexColor(input) == null
 
@@ -119,6 +128,7 @@ internal fun FloatingPodStyleDialog(
     var textHexInput by remember(item.id, item.intentUri) {
         mutableStateOf(initial.textColorHex?.let(::formatRgbHexColor).orEmpty())
     }
+    var saveError by remember(item.id, item.intentUri) { mutableStateOf<String?>(null) }
     var exactTarget by remember { mutableStateOf<PodExactInputTarget?>(null) }
 
     val previewVisuals = remember(draft, palette, baseCardColors, defaultCornerDp) {
@@ -192,13 +202,15 @@ internal fun FloatingPodStyleDialog(
                     placeholder = "#1E222B",
                     colors = colors,
                     onSelectPreset = { hex ->
+                        saveError = null
                         draft = draft.copy(bgColorHex = hex)
                         bgHexInput = hex?.let(::formatRgbHexColor).orEmpty()
                     },
                     onHexTextChange = { text ->
-                        bgHexInput = text.take(7)
-                        draft = if (text.isBlank()) draft.copy(bgColorHex = null)
-                        else parseRgbHexColor(text)?.let { draft.copy(bgColorHex = it) } ?: draft
+                        saveError = null
+                        val (normalized, nextColor) = applyFloatingPodHexChange(text, draft.bgColorHex)
+                        bgHexInput = normalized
+                        draft = draft.copy(bgColorHex = nextColor)
                     }
                 )
 
@@ -221,23 +233,36 @@ internal fun FloatingPodStyleDialog(
                     placeholder = "#FFFFFF",
                     colors = colors,
                     onSelectPreset = { hex ->
+                        saveError = null
                         draft = draft.copy(textColorHex = hex)
                         textHexInput = hex?.let(::formatRgbHexColor).orEmpty()
                     },
                     onHexTextChange = { text ->
-                        textHexInput = text.take(7)
-                        draft = if (text.isBlank()) draft.copy(textColorHex = null)
-                        else parseRgbHexColor(text)?.let { draft.copy(textColorHex = it) } ?: draft
+                        saveError = null
+                        val (normalized, nextColor) = applyFloatingPodHexChange(text, draft.textColorHex)
+                        textHexInput = normalized
+                        draft = draft.copy(textColorHex = nextColor)
                     }
                 )
+            }
+            saveError?.let { err ->
+                Text(err, color = colors.destructive, style = GmoTypography.hint)
             }
             val saveEnabled = !isFloatingPodHexInputInvalid(bgHexInput) && !isFloatingPodHexInputInvalid(textHexInput)
             GmoFooterBar(
                 primaryLabel = "保存样式",
-                onPrimaryClick = { onSave(draft) },
+                onPrimaryClick = {
+                    val saved = onSave(draft)
+                    saveError = if (saved) null else "样式未保存，布局可能已锁定或目标已失效"
+                },
                 primaryEnabled = saveEnabled,
                 secondaryLabel = "恢复默认",
-                onSecondaryClick = { draft = FloatingPodStyleSpec(); bgHexInput = ""; textHexInput = "" },
+                onSecondaryClick = {
+                    saveError = null
+                    draft = FloatingPodStyleSpec()
+                    bgHexInput = ""
+                    textHexInput = ""
+                },
                 onShowHint = onShowHint,
                 colors = colors
             )

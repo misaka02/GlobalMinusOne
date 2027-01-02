@@ -49,13 +49,13 @@ internal fun BrowserTextAction(
     contentPadding: PaddingValues = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
     content: @Composable RowScope.() -> Unit
 ) {
-    val fg = if (enabled) contentColor else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+    val fg = if (enabled) contentColor else MaterialTheme.colorScheme.onSurfaceVariant
     Row(
         modifier = modifier
             .heightIn(min = 36.dp)
             .clip(RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .alpha(if (enabled) 1f else 0.5f)
+            .alpha(if (enabled) 1f else 0.48f)
             .padding(contentPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
@@ -85,7 +85,7 @@ internal fun BrowserTonalAction(
         emphasized -> scheme.primaryContainer to scheme.onPrimaryContainer
         else -> scheme.surfaceVariant to scheme.onSurface
     }
-    val resolvedFg = if (enabled) fg else scheme.onSurfaceVariant.copy(alpha = 0.5f)
+    val resolvedFg = if (enabled) fg else scheme.onSurfaceVariant
     Row(
         modifier = modifier
             .heightIn(min = 36.dp)

@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -79,6 +81,7 @@ internal data class MultiSpotDragProjection(
     val onUpdateBall: ((SuspensionBallConfig) -> SuspensionBallConfig) -> Unit,
     val enabledSpots: List<TriggerSpotConfig>,
     val selectedSpotId: String,
+    val dirtySpotIds: Set<String>,
     val onSelectSpot: (String) -> Unit,
     val hasChangesForSelected: Boolean,
     val hasAnyChanges: Boolean,
@@ -99,7 +102,9 @@ internal class TriggerZoneOverlayDraftState(
     initialTrigger: TriggerConfig,
     initialBall: SuspensionBallConfig,
     initialTriggerSpots: List<TriggerSpotConfig>,
-    private var multiSpotWritable: Boolean
+    private var multiSpotWritable: Boolean,
+    initialSelectedSpotId: String? = null,
+    initialSelectionRequestToken: Int = 0
 ) {
     private var lastExternalTrigger: TriggerConfig = initialTrigger
     private var lastExternalBall: SuspensionBallConfig = initialBall
@@ -109,9 +114,14 @@ internal class TriggerZoneOverlayDraftState(
     private var baselineTrigger: TriggerConfig = initialTrigger
     private var baselineBall: SuspensionBallConfig = initialBall
     private val initialEnabledSpots: List<TriggerSpotConfig> =
-        if (multiSpotWritable) initialTriggerSpots.filter { it.enabled } else emptyList()
+        if (multiSpotWritable) initialTriggerSpots.filter { it.enabled }.distinctBy { it.id } else emptyList()
     private var baselineSpotsById: MutableMap<String, TriggerSpotConfig> =
         initialEnabledSpots.associateByTo(LinkedHashMap()) { it.id }
+
+    private val initialCleanSpotId: String? = initialSelectedSpotId?.takeIf { it.isNotBlank() }
+    private var lastSelectionRequestKey: Pair<Int, String?> = initialSelectionRequestToken to initialCleanSpotId
+    private var pendingSelectionSpotId: String? =
+        initialCleanSpotId?.takeUnless { target -> initialEnabledSpots.any { it.id == target } }
 
     var draftTrigger by mutableStateOf(initialTrigger)
         private set
@@ -119,7 +129,9 @@ internal class TriggerZoneOverlayDraftState(
         private set
     var draftSpots by mutableStateOf(initialEnabledSpots)
         private set
-    var selectedSpotId by mutableStateOf(initialEnabledSpots.firstOrNull()?.id.orEmpty())
+    var selectedSpotId by mutableStateOf(
+        resolveInitialSelectedSpotId(initialEnabledSpots, initialCleanSpotId)
+    )
         private set
 
     val isMultiSpotMode: Boolean get() = multiSpotWritable && draftSpots.isNotEmpty()
@@ -167,7 +179,7 @@ internal class TriggerZoneOverlayDraftState(
             mergeEditedBallOnto(rawBall, draftBall)
         }
 
-        val nextEnabled = if (multiSpotWritable) rawTriggerSpots.filter { it.enabled } else emptyList()
+        val nextEnabled = if (multiSpotWritable) rawTriggerSpots.filter { it.enabled }.distinctBy { it.id } else emptyList()
         val nextBaselines = LinkedHashMap<String, TriggerSpotConfig>(nextEnabled.size)
         val nextDrafts = nextEnabled.map { extSpot ->
             nextBaselines[extSpot.id] = extSpot
@@ -181,7 +193,11 @@ internal class TriggerZoneOverlayDraftState(
         }
         baselineSpotsById = nextBaselines
         draftSpots = nextDrafts
-        if (selectedSpotId !in nextBaselines) {
+        val pendingTarget = pendingSelectionSpotId
+        if (pendingTarget != null && pendingTarget in nextBaselines) {
+            selectedSpotId = pendingTarget
+            pendingSelectionSpotId = null
+        } else if (selectedSpotId !in nextBaselines) {
             selectedSpotId = nextDrafts.firstOrNull()?.id.orEmpty()
         }
     }
@@ -222,6 +238,42 @@ internal class TriggerZoneOverlayDraftState(
     fun selectSpot(spotId: String) {
         if (draftSpots.any { it.id == spotId }) {
             selectedSpotId = spotId
+            pendingSelectionSpotId = null
+        }
+    }
+
+    fun selectSpotIfPresent(spotId: String?) {
+        val target = spotId?.takeIf { it.isNotBlank() } ?: return
+        selectSpot(target)
+    }
+
+    /**
+     * Applies an external initial-selection request at most once per `(token, spotId)` pair.
+     * Never depends on [draftSpots] mutations from local edits, so dragging or tweaking any other
+     * spot can never bounce focus back to the initial spot.
+     */
+    fun applySelectionRequest(selectionRequestToken: Int, spotId: String?) {
+        val cleanTarget = spotId?.takeIf { it.isNotBlank() }
+        val requestKey = selectionRequestToken to cleanTarget
+        if (requestKey == lastSelectionRequestKey) return
+        lastSelectionRequestKey = requestKey
+        if (cleanTarget == null) {
+            pendingSelectionSpotId = null
+            return
+        }
+        if (draftSpots.any { it.id == cleanTarget }) {
+            selectedSpotId = cleanTarget
+            pendingSelectionSpotId = null
+        } else {
+            pendingSelectionSpotId = cleanTarget
+        }
+    }
+
+    fun dirtySpotIds(): Set<String> {
+        if (!isMultiSpotMode) return emptySet()
+        return draftSpots.mapNotNullTo(LinkedHashSet()) { spot ->
+            val base = baselineSpotsById[spot.id]
+            if (base != null && spotGeometryDiffers(base, spot)) spot.id else null
         }
     }
 
@@ -241,6 +293,7 @@ internal class TriggerZoneOverlayDraftState(
                 touchWidthPercent = nextCfg.touchWidthPercent,
                 touchVisible = nextCfg.touchVisible,
                 touchAlpha = nextCfg.touchAlpha,
+                touchColorHex = nextCfg.touchColorHex,
                 sidePullHorizontalOffsetDp = nextCfg.sidePullHorizontalOffsetDp
             )
         }
@@ -302,6 +355,7 @@ internal class TriggerZoneOverlayDraftState(
                 ).copy(
                     touchVisible = baselineTrigger.touchVisible,
                     touchAlpha = baselineTrigger.touchAlpha,
+                    touchColorHex = baselineTrigger.touchColorHex,
                     sidePullHorizontalOffsetDp = baselineTrigger.sidePullHorizontalOffsetDp
                 ).syncLegacyMirrors()
             }
@@ -329,7 +383,9 @@ internal class TriggerZoneOverlayDraftState(
                     widthPercent = DEFAULT_TRIGGER_WIDTH_PERCENT
                 ).copy(
                     touchVisible = true,
-                    touchAlpha = DEFAULT_TOUCH_ALPHA
+                    touchAlpha = DEFAULT_TOUCH_ALPHA,
+                    touchColorHex = com.example.globalminusone.service.overlay.DEFAULT_EDGE_TRIGGER_COLOR_HEX,
+                    sidePullHorizontalOffsetDp = -1
                 ).syncLegacyMirrors()
             }
             return
@@ -349,7 +405,9 @@ internal class TriggerZoneOverlayDraftState(
                     touchHeightPercent = DEFAULT_TRIGGER_HEIGHT_PERCENT,
                     touchWidthPercent = DEFAULT_TRIGGER_WIDTH_PERCENT,
                     touchVisible = true,
-                    touchAlpha = DEFAULT_TOUCH_ALPHA
+                    touchAlpha = DEFAULT_TOUCH_ALPHA,
+                    touchColorHex = com.example.globalminusone.service.overlay.DEFAULT_EDGE_TRIGGER_COLOR_HEX,
+                    sidePullHorizontalOffsetDp = -1
                 )
             }
         }
@@ -358,12 +416,13 @@ internal class TriggerZoneOverlayDraftState(
     fun commit(
         onUpdateTrigger: ((TriggerConfig) -> TriggerConfig) -> Boolean,
         onUpdateBall: ((SuspensionBallConfig) -> SuspensionBallConfig) -> Boolean,
-        onUpdateTriggerSpot: ((String, (TriggerSpotConfig) -> TriggerSpotConfig) -> Boolean)?
+        onUpdateTriggerSpot: ((String, (TriggerSpotConfig) -> TriggerSpotConfig) -> Boolean)?,
+        onUpdateTriggerSpotsBatch: ((Map<String, (TriggerSpotConfig) -> TriggerSpotConfig>) -> Boolean)? = null
     ): Boolean {
         if (!isMultiSpotMode) {
             return commitSingleSpot(onUpdateTrigger, onUpdateBall)
         }
-        return commitMultiSpots(onUpdateTriggerSpot)
+        return commitMultiSpots(onUpdateTriggerSpot, onUpdateTriggerSpotsBatch)
     }
 
     private fun commitSingleSpot(
@@ -391,21 +450,41 @@ internal class TriggerZoneOverlayDraftState(
     }
 
     private fun commitMultiSpots(
-        onUpdateTriggerSpot: ((String, (TriggerSpotConfig) -> TriggerSpotConfig) -> Boolean)?
+        onUpdateTriggerSpot: ((String, (TriggerSpotConfig) -> TriggerSpotConfig) -> Boolean)?,
+        onUpdateTriggerSpotsBatch: ((Map<String, (TriggerSpotConfig) -> TriggerSpotConfig>) -> Boolean)? = null
     ): Boolean {
         val dirtySpots = draftSpots.filter { spot ->
             val base = baselineSpotsById[spot.id]
             base != null && spotGeometryDiffers(base, spot)
         }
         if (dirtySpots.isEmpty()) return true
-        val writer = onUpdateTriggerSpot ?: return false
-        for (spot in dirtySpots) {
-            val sanitized = sanitizeSpotDraft(spot)
-            val saved = writer(spot.id) { cur -> mergeEditedSpotOnto(cur, sanitized) }
-            if (!saved) return false
-            baselineSpotsById[spot.id] = sanitized
-            draftSpots = draftSpots.map { cur -> if (cur.id == spot.id) sanitized else cur }
+        val sanitizedById = dirtySpots.associate { it.id to sanitizeSpotDraft(it) }
+        if (onUpdateTriggerSpotsBatch != null) {
+            val transforms = sanitizedById.mapValues { (_, sanitized) ->
+                { cur: TriggerSpotConfig -> mergeEditedSpotOnto(cur, sanitized) }
+            }
+            if (!onUpdateTriggerSpotsBatch(transforms)) return false
+            sanitizedById.forEach { (id, sanitized) -> baselineSpotsById[id] = sanitized }
+            draftSpots = draftSpots.map { cur -> sanitizedById[cur.id] ?: cur }
+            return true
         }
+        val writer = onUpdateTriggerSpot ?: return false
+        val committedRollbacks = ArrayList<Pair<String, TriggerSpotConfig>>(dirtySpots.size)
+        for (spot in dirtySpots) {
+            val previousBase = baselineSpotsById[spot.id] ?: continue
+            val sanitized = sanitizedById.getValue(spot.id)
+            val saved = writer(spot.id) { cur -> mergeEditedSpotOnto(cur, sanitized) }
+            if (!saved) {
+                for (i in committedRollbacks.lastIndex downTo 0) {
+                    val (rollbackId, rollbackBase) = committedRollbacks[i]
+                    writer(rollbackId) { cur -> mergeEditedSpotOnto(cur, rollbackBase) }
+                }
+                return false
+            }
+            committedRollbacks += spot.id to previousBase
+        }
+        sanitizedById.forEach { (id, sanitized) -> baselineSpotsById[id] = sanitized }
+        draftSpots = draftSpots.map { cur -> sanitizedById[cur.id] ?: cur }
         return true
     }
 
@@ -456,6 +535,7 @@ internal class TriggerZoneOverlayDraftState(
         .copy(
             touchVisible = edited.touchVisible,
             touchAlpha = edited.touchAlpha,
+            touchColorHex = edited.touchColorHex,
             sidePullHorizontalOffsetDp = edited.sidePullHorizontalOffsetDp
         )
         .syncLegacyMirrors()
@@ -484,6 +564,7 @@ internal class TriggerZoneOverlayDraftState(
                 touchWidthPercent = edited.touchWidthPercent,
                 touchVisible = edited.touchVisible,
                 touchAlpha = edited.touchAlpha,
+                touchColorHex = edited.touchColorHex,
                 sidePullHorizontalOffsetDp = edited.sidePullHorizontalOffsetDp
             )
         }
@@ -495,6 +576,7 @@ internal class TriggerZoneOverlayDraftState(
             a.touchWidthPercent != b.touchWidthPercent ||
             a.touchVisible != b.touchVisible ||
             floatsDiffer(a.touchAlpha, b.touchAlpha) ||
+            a.touchColorHex != b.touchColorHex ||
             a.sidePullHorizontalOffsetDp != b.sidePullHorizontalOffsetDp
 
     private fun ballGeometryDiffers(a: SuspensionBallConfig, b: SuspensionBallConfig): Boolean =
@@ -516,8 +598,20 @@ internal class TriggerZoneOverlayDraftState(
                 a.touchWidthPercent != b.touchWidthPercent ||
                 a.touchVisible != b.touchVisible ||
                 floatsDiffer(a.touchAlpha, b.touchAlpha) ||
+                a.touchColorHex != b.touchColorHex ||
                 a.sidePullHorizontalOffsetDp != b.sidePullHorizontalOffsetDp
         }
+}
+
+internal fun resolveInitialSelectedSpotId(
+    enabledSpots: List<TriggerSpotConfig>,
+    requestedSpotId: String?
+): String {
+    val target = requestedSpotId?.takeIf { it.isNotBlank() }
+    if (target != null && enabledSpots.any { it.id == target }) {
+        return target
+    }
+    return enabledSpots.firstOrNull()?.id.orEmpty()
 }
 
 @Composable
@@ -527,15 +621,20 @@ internal fun rememberMultiSpotDragProjection(
     triggerSpots: List<TriggerSpotConfig>,
     onUpdateTrigger: ((TriggerConfig) -> TriggerConfig) -> Boolean,
     onUpdateBall: ((SuspensionBallConfig) -> SuspensionBallConfig) -> Boolean,
-    onUpdateTriggerSpot: ((String, (TriggerSpotConfig) -> TriggerSpotConfig) -> Boolean)?
+    onUpdateTriggerSpot: ((String, (TriggerSpotConfig) -> TriggerSpotConfig) -> Boolean)?,
+    onUpdateTriggerSpotsBatch: ((Map<String, (TriggerSpotConfig) -> TriggerSpotConfig>) -> Boolean)? = null,
+    initialSelectedSpotId: String? = null,
+    selectionRequestToken: Int = 0
 ): MultiSpotDragProjection {
-    val multiSpotWritable = onUpdateTriggerSpot != null
+    val multiSpotWritable = onUpdateTriggerSpotsBatch != null || onUpdateTriggerSpot != null
     val draftState = remember {
         TriggerZoneOverlayDraftState(
             initialTrigger = rawTrigger,
             initialBall = rawBall,
             initialTriggerSpots = triggerSpots,
-            multiSpotWritable = multiSpotWritable
+            multiSpotWritable = multiSpotWritable,
+            initialSelectedSpotId = initialSelectedSpotId,
+            initialSelectionRequestToken = selectionRequestToken
         )
     }
     LaunchedEffect(rawTrigger, rawBall, triggerSpots, multiSpotWritable) {
@@ -546,6 +645,9 @@ internal fun rememberMultiSpotDragProjection(
             multiSpotWritable = multiSpotWritable
         )
     }
+    LaunchedEffect(selectionRequestToken, initialSelectedSpotId) {
+        draftState.applySelectionRequest(selectionRequestToken, initialSelectedSpotId)
+    }
     return MultiSpotDragProjection(
         effectiveTrigger = draftState.effectiveTrigger,
         effectiveBall = draftState.effectiveBall,
@@ -553,12 +655,20 @@ internal fun rememberMultiSpotDragProjection(
         onUpdateBall = draftState::updateSelectedBall,
         enabledSpots = draftState.draftSpots,
         selectedSpotId = draftState.selectedSpot?.id.orEmpty(),
+        dirtySpotIds = draftState.dirtySpotIds(),
         onSelectSpot = draftState::selectSpot,
         hasChangesForSelected = draftState.hasChangesForSelected(),
         hasAnyChanges = draftState.hasAnyChanges(),
         onResetSelected = draftState::resetSelected,
         onResetSelectedToDefaults = draftState::resetSelectedToDefaults,
-        onCommit = { draftState.commit(onUpdateTrigger, onUpdateBall, onUpdateTriggerSpot) }
+        onCommit = {
+            draftState.commit(
+                onUpdateTrigger = onUpdateTrigger,
+                onUpdateBall = onUpdateBall,
+                onUpdateTriggerSpot = onUpdateTriggerSpot,
+                onUpdateTriggerSpotsBatch = onUpdateTriggerSpotsBatch
+            )
+        }
     )
 }
 
@@ -566,6 +676,7 @@ internal fun rememberMultiSpotDragProjection(
 internal fun TriggerZoneMultiSpotBar(
     enabledSpots: List<TriggerSpotConfig>,
     selectedSpotId: String,
+    dirtySpotIds: Set<String> = emptySet(),
     tokens: PanelOverlayTokens,
     onSelectSpot: (String) -> Unit,
     modifier: Modifier = Modifier
@@ -573,7 +684,7 @@ internal fun TriggerZoneMultiSpotBar(
     if (enabledSpots.isEmpty()) return
     val cardBorder = if (tokens.isDark) null else BorderStroke(0.5.dp, tokens.cardBorder)
     Surface(
-        modifier = modifier.statusBarsPadding().padding(top = 10.dp, start = 12.dp, end = 12.dp),
+        modifier = modifier.statusBarsPadding().padding(top = 8.dp, start = 12.dp, end = 12.dp),
         shape = RoundedCornerShape(GmoMetricsDp.CARD_RADIUS.dp),
         color = tokens.surfaceCard.copy(alpha = 0.96f),
         border = cardBorder,
@@ -582,7 +693,7 @@ internal fun TriggerZoneMultiSpotBar(
         Row(
             modifier = Modifier
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -590,6 +701,7 @@ internal fun TriggerZoneMultiSpotBar(
                 TriggerZoneSpotChip(
                     label = spot.name,
                     selected = spot.id == selectedSpotId,
+                    dirty = spot.id in dirtySpotIds,
                     tokens = tokens,
                     onClick = { onSelectSpot(spot.id) }
                 )
@@ -602,19 +714,29 @@ internal fun TriggerZoneMultiSpotBar(
 private fun TriggerZoneSpotChip(
     label: String,
     selected: Boolean,
+    dirty: Boolean,
     tokens: PanelOverlayTokens,
     onClick: () -> Unit
 ) {
     val chipShape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp)
-    Box(
+    Row(
         modifier = Modifier
-            .heightIn(min = 36.dp)
+            .heightIn(min = 34.dp)
             .clip(chipShape)
             .background(if (selected) tokens.accentSoft else tokens.surfaceWell)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        contentAlignment = Alignment.Center
+            .padding(horizontal = 11.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
+        if (dirty) {
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(tokens.accent)
+            )
+        }
         Text(
             text = label,
             fontSize = 12.sp,

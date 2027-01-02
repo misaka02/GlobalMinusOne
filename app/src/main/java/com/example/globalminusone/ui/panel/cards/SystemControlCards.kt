@@ -1,5 +1,6 @@
 package com.example.globalminusone.ui.panel.cards
 
+import android.widget.Toast
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -8,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -60,6 +62,7 @@ internal fun SystemSwitchCard(
             )
         }
         ComponentType.SWITCH_AUTO_BRIGHTNESS -> {
+            val context = LocalContext.current
             var actual by remember { mutableStateOf(controls.isAutoBrightnessEnabled()) }
             val expanded by expandedState().collectAsState()
             val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -78,12 +81,18 @@ internal fun SystemSwitchCard(
                 icon = Icons.Rounded.BrightnessMedium,
                 onClick = {
                     if (!isEditMode) {
-                        controls.toggleAutoBrightness(); actual = controls.isAutoBrightnessEnabled()
+                        val hadPermission = controls.canWriteSettings()
+                        val changed = controls.toggleAutoBrightness()
+                        actual = controls.isAutoBrightnessEnabled()
+                        if (!changed && hadPermission) {
+                            Toast.makeText(context, "未能切换自动亮度，请检查系统设置", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
             )
         }
         ComponentType.SWITCH_AUTO_ROTATE -> {
+            val context = LocalContext.current
             var actual by remember { mutableStateOf(controls.isAutoRotateEnabled()) }
             val expanded by expandedState().collectAsState()
             val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -102,7 +111,12 @@ internal fun SystemSwitchCard(
                 icon = Icons.Rounded.ScreenRotation,
                 onClick = {
                     if (!isEditMode) {
-                        controls.toggleAutoRotate(); actual = controls.isAutoRotateEnabled()
+                        val hadPermission = controls.canWriteSettings()
+                        val changed = controls.toggleAutoRotate()
+                        actual = controls.isAutoRotateEnabled()
+                        if (!changed && hadPermission) {
+                            Toast.makeText(context, "未能切换自动旋转，请检查系统设置", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
             )

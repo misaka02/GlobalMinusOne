@@ -78,7 +78,7 @@ internal class AndroidManagedOverlaySlot<V : View>(
         }
     }
 
-    fun remove() = slot.remove(onBeforeRemove = markAndBeforeRemove) { mgr, v -> mgr.removeViewImmediate(v) }
+    fun remove(): Boolean = slot.remove(onBeforeRemove = markAndBeforeRemove) { mgr, v -> mgr.removeViewImmediate(v) }
 }
 
 /**
@@ -129,7 +129,11 @@ internal class ManagedOverlaySlot<V : Any, M : Any>(
 
         val currentView = view
         if (currentView != null && (registeredType != desiredType || registeredManager !== desiredManager)) {
-            detachFromCurrentManager(currentView, onBeforeRemove, removeImmediate)
+            val detachErr = detachFromCurrentManager(currentView, onBeforeRemove, removeImmediate)
+            if (detachErr != null) {
+                onFailure(detachErr)
+                return null
+            }
             view = null
         }
 
@@ -150,7 +154,11 @@ internal class ManagedOverlaySlot<V : Any, M : Any>(
                 "SLOT_REATTACH",
                 "type=$desiredType reason=${updateErr?.let(::formatOverlayFailureReason) ?: "unknown"}"
             )
-            detachFromCurrentManager(existingSameLayer, onBeforeRemove, removeImmediate)
+            val detachErr = detachFromCurrentManager(existingSameLayer, onBeforeRemove, removeImmediate)
+            if (detachErr != null) {
+                onFailure(detachErr)
+                return null
+            }
             view = null
         }
 
@@ -208,10 +216,13 @@ internal class ManagedOverlaySlot<V : Any, M : Any>(
     fun remove(
         onBeforeRemove: (V) -> Unit = {},
         removeImmediate: (M, V) -> Unit
-    ) {
-        val current = view ?: return
-        detachFromCurrentManager(current, onBeforeRemove, removeImmediate)
+    ): Boolean {
+        val current = view ?: return true
+        if (detachFromCurrentManager(current, onBeforeRemove, removeImmediate) != null) {
+            return false
+        }
         view = null
+        return true
     }
 
     private fun cleanupFailedAddView(
@@ -219,7 +230,7 @@ internal class ManagedOverlaySlot<V : Any, M : Any>(
         target: V,
         onBeforeRemove: (V) -> Unit,
         removeImmediate: (M, V) -> Unit
-    ) {
+    ): Throwable? {
         val beforeErr = runCatching { onBeforeRemove(target) }.exceptionOrNull()
         if (beforeErr is Error) throw beforeErr
         if (beforeErr != null) {
@@ -237,17 +248,21 @@ internal class ManagedOverlaySlot<V : Any, M : Any>(
                 "SLOT_ROLLBACK_REMOVE_FAIL",
                 formatOverlayFailureReason(removeErr).orEmpty()
             )
+            return removeErr
         }
+        return null
     }
 
     private fun detachFromCurrentManager(
         current: V,
         onBeforeRemove: (V) -> Unit,
         removeImmediate: (M, V) -> Unit
-    ) {
+    ): Throwable? {
         val activeManager = registeredManager ?: defaultManager
+        val removeErr = cleanupFailedAddView(activeManager, current, onBeforeRemove, removeImmediate)
+        if (removeErr != null) return removeErr
         registeredManager = null
         registeredType = null
-        cleanupFailedAddView(activeManager, current, onBeforeRemove, removeImmediate)
+        return null
     }
 }

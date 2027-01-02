@@ -152,7 +152,14 @@ internal object SelfAgentSessionStore {
         val existing = decodeSessions(prefs.getString(KEY_SESSIONS, null)).toMutableList()
         val persistedMsgs = toPersistedMessages(messages)
         if (persistedMsgs.isEmpty()) {
-            if (updateActiveId) prefs.edit().putString(KEY_ACTIVE_ID, sessionId).apply()
+            if (updateActiveId && !prefs.edit().putString(KEY_ACTIVE_ID, sessionId).commit()) {
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.AI_AGENT,
+                    "AGENT_ACTIVE_ID_COMMIT_FAIL",
+                    "更新当前会话 ID 落盘失败"
+                )
+                throw java.io.IOException("更新当前会话 ID 落盘失败")
+            }
             return existing
         }
         val prev = existing.firstOrNull { it.id == sessionId }
@@ -176,10 +183,18 @@ internal object SelfAgentSessionStore {
         existing.removeAll { it.id == sessionId }
         existing.add(0, updated)
         val trimmed = existing.sortedByDescending { it.updatedAtMs }.take(MAX_SESSIONS)
-        prefs.edit()
+        val committed = prefs.edit()
             .putString(KEY_SESSIONS, encodeSessions(trimmed))
             .apply { if (updateActiveId) putString(KEY_ACTIVE_ID, sessionId) }
-            .apply()
+            .commit()
+        if (!committed) {
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.AI_AGENT,
+                "AGENT_SESSION_COMMIT_FAIL",
+                "AI 会话列表同步写盘失败"
+            )
+            throw java.io.IOException("AI 会话落盘失败")
+        }
         return trimmed
     }
 
@@ -206,24 +221,48 @@ internal object SelfAgentSessionStore {
             if (nextCutoff == session.privacyCutoffMessageId) session
             else session.copy(privacyCutoffMessageId = nextCutoff)
         }
-        prefs.edit()
+        val committed = prefs.edit()
             .putLong(KEY_PRIVACY_REVOCATION_AT_MS, nextAtMs)
             .apply {
                 if (existing.isNotEmpty()) putString(KEY_SESSIONS, encodeSessions(updated))
             }
-            .apply()
+            .commit()
+        if (!committed) {
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.AI_AGENT,
+                "AGENT_PRIVACY_REVOKE_COMMIT_FAIL",
+                "隐私撤回时间戳与截断点同步写盘失败"
+            )
+            throw java.io.IOException("隐私撤回记录落盘失败")
+        }
         return nextAtMs
     }
 
-    fun setActiveSessionId(context: Context, sessionId: String) {
-        AppPrefs.open(context, AppPrefs.AI_SESSIONS)
-            .edit().putString(KEY_ACTIVE_ID, sessionId).apply()
+    fun setActiveSessionId(context: Context, sessionId: String): Boolean {
+        val committed = AppPrefs.open(context, AppPrefs.AI_SESSIONS)
+            .edit().putString(KEY_ACTIVE_ID, sessionId).commit()
+        if (!committed) {
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.AI_AGENT,
+                "AGENT_ACTIVE_ID_COMMIT_FAIL",
+                "切换当前会话 ID 同步写盘失败"
+            )
+        }
+        return committed
     }
 
     fun deleteSession(context: Context, sessionId: String): List<PersistedAgentSession> {
         val prefs = AppPrefs.open(context, AppPrefs.AI_SESSIONS)
         val next = decodeSessions(prefs.getString(KEY_SESSIONS, null)).filterNot { it.id == sessionId }
-        prefs.edit().putString(KEY_SESSIONS, encodeSessions(next)).apply()
+        val committed = prefs.edit().putString(KEY_SESSIONS, encodeSessions(next)).commit()
+        if (!committed) {
+            AppRuntimeLogStore.warn(
+                RuntimeLogCategory.AI_AGENT,
+                "AGENT_SESSION_DELETE_COMMIT_FAIL",
+                "删除 AI 会话同步写盘失败"
+            )
+            throw java.io.IOException("删除 AI 会话落盘失败")
+        }
         return next
     }
 }

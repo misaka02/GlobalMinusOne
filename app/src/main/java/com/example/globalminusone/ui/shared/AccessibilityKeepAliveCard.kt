@@ -57,17 +57,32 @@ internal fun AccessibilityKeepAliveCard(
     var actionFeedback by remember { mutableStateOf("") }
 
     val gmo = GmoTheme.colors
+    fun launchKeepAliveTask(action: suspend () -> String) {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                actionFeedback = action()
+            } finally {
+                busy = false
+                refreshNonce++
+            }
+        }
+    }
     GmoSectionCard(
         modifier = modifier,
         contentPadding = PaddingValues(if (compact) 10.dp else 12.dp),
         contentSpacing = 6.dp,
         colors = gmo
     ) {
-        AccessibilityKeepAliveHeader(enabled, compact) { next ->
-            AccessibilityKeepAliveStore.setEnabled(context, next)
-            refreshNonce++
-            if (next && hasPerm) scope.launch {
-                actionFeedback = runKeepAliveCheckIo(context, forceManualPulse = false); refreshNonce++
+        AccessibilityKeepAliveHeader(enabled, compact, busy) { next ->
+            if (!busy) {
+                AccessibilityKeepAliveStore.enqueueSetEnabled(context, next) { saved ->
+                    refreshNonce++
+                    handleKeepAliveTogglePersisted(saved, next, hasPerm, { actionFeedback = it }) {
+                        launchKeepAliveTask { runKeepAliveCheckIo(context, forceManualPulse = false) }
+                    }
+                }
             }
         }
         Text(
@@ -76,21 +91,18 @@ internal fun AccessibilityKeepAliveCard(
         )
         AccessibilityKeepAliveActionsRow(context, hasPerm, busy,
             onGrantClick = {
-                busy = true
-                scope.launch {
+                launchKeepAliveTask {
                     val res = withContext(Dispatchers.IO) {
                         AccessibilityKeepAliveManager.tryGrantWriteSecureSettingsViaPrivilegedChannel(context)
                     }
-                    busy = false; refreshNonce++
-                    actionFeedback = res.fold({ it }, { it.message ?: "授权失败" })
+                    res.fold({ it }, { it.message ?: "授权失败" })
                 }
             },
             onReconnectClick = {
-                busy = true
-                scope.launch {
+                launchKeepAliveTask {
                     val label = runKeepAliveCheckIo(context, forceManualPulse = true)
-                    busy = false; refreshNonce++; actionFeedback = label
                     Toast.makeText(context, label, Toast.LENGTH_SHORT).show()
+                    label
                 }
             }
         )
@@ -99,8 +111,19 @@ internal fun AccessibilityKeepAliveCard(
 }
 
 @NonRestartableComposable
+private fun handleKeepAliveTogglePersisted(
+    saved: Boolean,
+    next: Boolean,
+    hasPerm: Boolean,
+    onFeedback: (String) -> Unit,
+    onRunCheck: () -> Unit
+) {
+    if (!saved) onFeedback("保活开关保存失败，请重试")
+    else if (next && hasPerm) onRunCheck()
+}
+
 @Composable
-private fun AccessibilityKeepAliveHeader(enabled: Boolean, compact: Boolean, onToggle: (Boolean) -> Unit) {
+private fun AccessibilityKeepAliveHeader(enabled: Boolean, compact: Boolean, busy: Boolean, onToggle: (Boolean) -> Unit) {
     val gmo = GmoTheme.colors
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -120,7 +143,7 @@ private fun AccessibilityKeepAliveHeader(enabled: Boolean, compact: Boolean, onT
                 color = gmo.textSecondary
             )
         }
-        GmoCompactSwitch(checked = enabled, onCheckedChange = onToggle, colors = gmo)
+        GmoCompactSwitch(checked = enabled, enabled = !busy, onCheckedChange = onToggle, colors = gmo)
     }
 }
 

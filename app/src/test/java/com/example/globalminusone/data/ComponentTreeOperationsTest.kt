@@ -147,15 +147,14 @@ class ComponentTreeOperationsTest {
         assertFalse(repository.transferComponent("s", "source", "t", "missing"))
         assertEquals(initial, repository.state.value)
         repository.selectComponent("dangling")
-        assertTrue(repository.removeComponent(0, "missing"))
-        assertNull(repository.state.value.selectedComponentId)
+        assertFalse(repository.removeComponent(0, "missing"))
         assertTrue(repository.setLayoutLocked(true))
         val locked = repository.state.value
         repository.addComponentToPage(0, card("new"))
         assertFalse(repository.addComponentToContainer(1, "target", card("new")))
         assertFalse(repository.transferComponent("s", "source", "t"))
-        assertTrue(repository.removeComponent(0, "source"))
-        assertTrue(repository.removeComponent(-1, "source"))
+        assertFalse(repository.removeComponent(0, "source"))
+        assertFalse(repository.removeComponent(-1, "source"))
         assertEquals(locked, repository.state.value)
         assertTrue(repository.setLayoutLocked(false))
         val before = repository.state.value

@@ -17,7 +17,9 @@ import com.example.globalminusone.data.TriggerPosition
 import com.example.globalminusone.data.TriggerSide
 import com.example.globalminusone.data.TriggerWay
 import com.example.globalminusone.data.policy.DEFAULT_TOUCH_ALPHA
+import com.example.globalminusone.data.policy.MAX_SECOND_SLIDE_TIMEOUT_MS
 import com.example.globalminusone.data.policy.MAX_TOUCH_ALPHA
+import com.example.globalminusone.data.policy.MIN_SECOND_SLIDE_TIMEOUT_MS
 import com.example.globalminusone.data.policy.MIN_TOUCH_ALPHA
 import com.example.globalminusone.data.policy.sanitizeFiniteIn
 import kotlin.math.hypot
@@ -78,7 +80,7 @@ internal fun resolveActionDownInterruptedTermination(
     return resolveEdgeDragTermination(gestureMode, position, lastFollowProgress, "missed_cancel_before_down")
 }
 
-private const val DEFAULT_EDGE_TRIGGER_COLOR_HEX: Long = 0xFFDFDFDDL
+internal const val DEFAULT_EDGE_TRIGGER_COLOR_HEX: Long = 0xFFDFDFDDL
 
 internal fun resolveEdgeTriggerColorInt(touchColorHex: Long): Int {
     val resolved = if (touchColorHex == 0L) DEFAULT_EDGE_TRIGGER_COLOR_HEX else touchColorHex
@@ -91,13 +93,10 @@ internal fun resolveEdgeTriggerAlpha(
     isTouched: Boolean,
     isSecondSlideHighlighted: Boolean
 ): Float {
+    if (isSecondSlideHighlighted) return if (touchVisible) 1.0f else 0.85f
     if (!touchVisible) return 0f
     val visibleAlpha = touchAlpha.sanitizeFiniteIn(MIN_TOUCH_ALPHA, MAX_TOUCH_ALPHA, DEFAULT_TOUCH_ALPHA)
-    return when {
-        isSecondSlideHighlighted -> 1.0f
-        isTouched -> maxOf(visibleAlpha, (visibleAlpha + 0.25f).coerceAtMost(1f))
-        else -> visibleAlpha
-    }
+    return if (isTouched) maxOf(visibleAlpha, (visibleAlpha + 0.25f).coerceAtMost(1f)) else visibleAlpha
 }
 
 /**
@@ -254,7 +253,7 @@ internal class EdgeTriggerView(
         )
         if (shouldOpen) {
             if (config.vibrate && !hasVibrated) host.performTickHaptic(config.useSystemVibrate)
-            host.animateOpenPanel(host.activeSide, vProg)
+            host.animateOpenPanelAnchor(host.activeAnchor, vProg)
         } else {
             host.animateClosePanel(vProg)
         }
@@ -384,7 +383,8 @@ internal class EdgeTriggerView(
 
         // 二次滑动防误触判定：首段须先完成有效向内滑动才布防，取消即清状态
         if (config.triggerWay == TriggerWay.SECOND_SLIDE || host.forceSecondSlide) {
-            val timeoutMs = config.secondSlideTimeoutMs.coerceIn(400, 3000).toLong()
+            val timeoutMs = config.secondSlideTimeoutMs
+                .coerceIn(MIN_SECOND_SLIDE_TIMEOUT_MS, MAX_SECOND_SLIDE_TIMEOUT_MS).toLong()
             val consumed = secondSlideGuard.tryConsumeArmed(
                 rawX, rawY, host.foregroundPackage, now, timeoutMs, 48f * density
             )
@@ -687,7 +687,8 @@ internal class EdgeTriggerView(
     }
 
     private fun finishSecondSlidePrimingUp(rawX: Float, rawY: Float, config: TriggerConfig, density: Float) {
-        val timeoutMs = config.secondSlideTimeoutMs.coerceIn(400, 3000).toLong()
+        val timeoutMs = config.secondSlideTimeoutMs
+            .coerceIn(MIN_SECOND_SLIDE_TIMEOUT_MS, MAX_SECOND_SLIDE_TIMEOUT_MS).toLong()
         val result = secondSlideGuard.finishPriming(
             rawX, rawY, host.foregroundPackage, position,
             config.minimumSwipeDistanceDp, density, android.os.SystemClock.elapsedRealtime()

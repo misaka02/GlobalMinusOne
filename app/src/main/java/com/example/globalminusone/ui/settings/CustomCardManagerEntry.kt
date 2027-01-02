@@ -11,22 +11,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -47,8 +39,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.platform.LocalContext
 import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.customcard.CustomCardInstallRecord
@@ -93,6 +83,7 @@ internal class CustomCardManagerUiState {
     var status by mutableStateOf<CustomCardManagerStatus?>(null)
         private set
     var pendingStage by mutableStateOf<StagedCustomCardPackage?>(null)
+    var pendingOverwriteStage by mutableStateOf<StagedCustomCardPackage?>(null)
     var previewInstalled by mutableStateOf<StagedCustomCardPackage?>(null)
     var showManagerDialog by mutableStateOf(false)
     var showPasteDialog by mutableStateOf(false)
@@ -102,6 +93,30 @@ internal class CustomCardManagerUiState {
     var pendingDeleteId by mutableStateOf<String?>(null)
     var deleteErrorMessage by mutableStateOf<String?>(null)
     var importErrorMessage by mutableStateOf<String?>(null)
+
+    fun dismissOverwriteConfirmIfAllowed(): Boolean {
+        if (!canDismissBusyDialog(busy)) return false
+        pendingOverwriteStage = null
+        return true
+    }
+
+    fun consumeOverwriteStageForCommit(): StagedCustomCardPackage? {
+        if (busy) return null
+        val staged = pendingOverwriteStage ?: return null
+        pendingOverwriteStage = null
+        return staged
+    }
+
+    fun reconcileMissingCardDialogs(installedIds: Set<String>) {
+        if (permissionCardId != null && permissionCardId !in installedIds) {
+            permissionCardId = null
+            permissionErrorMessage = null
+        }
+        if (!busy && pendingDeleteId != null && pendingDeleteId !in installedIds) {
+            pendingDeleteId = null
+            deleteErrorMessage = null
+        }
+    }
 
     fun reportSuccess(message: String) {
         status = CustomCardManagerStatus(message = message, isError = false)
@@ -241,8 +256,8 @@ private fun CustomCardEntryButtons(
             onClick = onImportFileClick
         ) { Text("导入文件") }
         com.example.globalminusone.ui.shared.GmoTonalButton(enabled = !busy, onClick = onPasteCodeClick) { Text("粘贴并预览") }
-        com.example.globalminusone.ui.shared.GmoTonalButton(onClick = onManageClick) { Text("管理 ($cardCount)") }
-        com.example.globalminusone.ui.shared.GmoTonalButton(onClick = onGuideClick) { Text("指南/提示词") }
+        com.example.globalminusone.ui.shared.GmoTonalButton(enabled = !busy, onClick = onManageClick) { Text("管理 ($cardCount)") }
+        com.example.globalminusone.ui.shared.GmoTonalButton(enabled = !busy, onClick = onGuideClick) { Text("指南/提示词") }
     }
 }
 
@@ -253,21 +268,23 @@ private fun CustomCardEntryDialogs(
     uiState: CustomCardManagerUiState
 ) {
     val scope = rememberCoroutineScope()
-    var pendingOverwriteStage by remember { mutableStateOf<StagedCustomCardPackage?>(null) }
     fun executeCommit(staged: StagedCustomCardPackage) {
         if (uiState.busy) return
+        uiState.pendingOverwriteStage = null
         uiState.busy = true
         uiState.importErrorMessage = null
         scope.launch {
             try {
                 withContext(Dispatchers.IO) { store.commitImport(staged) }
                     .onSuccess { rec ->
+                        uiState.pendingOverwriteStage = null
                         uiState.importErrorMessage = null
                         uiState.pendingStage = null
                         uiState.showPasteDialog = false
                         uiState.reportSuccess("已安装「${rec.manifest.name}」(${rec.manifest.id})")
                     }
                     .onFailure { err ->
+                        uiState.pendingOverwriteStage = null
                         val msg = formatCustomCardImportCommitError(err)
                         AppRuntimeLogStore.warn(
                             RuntimeLogCategory.CUSTOM_CARD,
@@ -286,12 +303,12 @@ private fun CustomCardEntryDialogs(
         if (uiState.busy) return
         uiState.importErrorMessage = null
         if (cards.any { it.manifest.id == staged.manifest.id }) {
-            pendingOverwriteStage = staged
+            uiState.pendingOverwriteStage = staged
         } else {
             executeCommit(staged)
         }
     }
-    pendingOverwriteStage?.let { staged ->
+    uiState.pendingOverwriteStage?.let { staged ->
         val existingName = cards.firstOrNull { it.manifest.id == staged.manifest.id }?.manifest?.name.orEmpty()
         WorkspaceConfirmDialog(
             spec = GmoConfirmSpec(
@@ -299,10 +316,14 @@ private fun CustomCardEntryDialogs(
                 message = "已安装同 ID（${staged.manifest.id}）卡片「${existingName.ifBlank { staged.manifest.name }}」，继续导入将覆盖旧版本代码与清单。",
                 confirmLabel = "确认覆盖",
                 destructive = true,
-                onConfirm = { executeCommit(staged) }
+                instanceKey = staged.manifest.id to staged.manifest.version,
+                onConfirm = {
+                    val toCommit = uiState.consumeOverwriteStageForCommit() ?: staged
+                    executeCommit(toCommit)
+                }
             ),
             busy = uiState.busy,
-            onDismiss = { pendingOverwriteStage = null }
+            onDismiss = { uiState.dismissOverwriteConfirmIfAllowed() }
         )
     }
     uiState.pendingStage?.let { staged ->
@@ -316,6 +337,7 @@ private fun CustomCardEntryDialogs(
             onConfirm = ::commitStaged,
             onDismiss = {
                 if (canDismissBusyDialog(uiState.busy)) {
+                    uiState.pendingOverwriteStage = null
                     uiState.importErrorMessage = null
                     uiState.pendingStage = null
                 }
@@ -332,6 +354,7 @@ private fun CustomCardEntryDialogs(
             onConfirm = ::commitStaged,
             onDismiss = {
                 if (canDismissBusyDialog(uiState.busy)) {
+                    uiState.pendingOverwriteStage = null
                     uiState.importErrorMessage = null
                     uiState.showPasteDialog = false
                 }
@@ -349,23 +372,8 @@ private fun CustomCardSecondaryDialogs(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    fun runGuarded(actionLabel: String, block: suspend () -> Unit) {
-        if (uiState.busy) return
-        uiState.busy = true
-        scope.launch {
-            try {
-                runCatchingCancellable { block() }.onFailure { err ->
-                    AppRuntimeLogStore.warn(
-                        RuntimeLogCategory.CUSTOM_CARD,
-                        "CARD_MANAGER_UI_IO_FAIL",
-                        "$actionLabel: ${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
-                    )
-                    uiState.reportError("${actionLabel}失败：${err.message ?: err.javaClass.simpleName}")
-                }
-            } finally {
-                uiState.busy = false
-            }
-        }
+    val runGuarded: (String, suspend () -> Unit) -> Unit = { actionLabel, block ->
+        launchGuardedCustomCardOp(scope, uiState, actionLabel, block)
     }
     fun installSamples() = runGuarded("安装官方示例") {
         val result = withContext(Dispatchers.IO) { installBuiltInTemplatesDetailed(store) }
@@ -374,7 +382,7 @@ private fun CustomCardSecondaryDialogs(
     if (uiState.showGuideDialog) {
         CustomCardSettingsGuideDialog(
             onInstallSamples = ::installSamples,
-            onDismiss = { uiState.showGuideDialog = false },
+            onDismiss = { if (canDismissBusyDialog(uiState.busy)) uiState.showGuideDialog = false },
             busy = uiState.busy
         )
     }
@@ -384,45 +392,88 @@ private fun CustomCardSecondaryDialogs(
             busy = uiState.busy,
             status = uiState.status,
             onToggle = { id, en ->
-                runGuarded("更新卡片状态") {
-                    val ok = withContext(Dispatchers.IO) { store.setEnabled(id, en) }
-                    if (ok) uiState.clearStatus() else uiState.reportError("更新卡片状态失败：$id")
-                }
+                runGuarded("更新卡片状态") { toggleCustomCardEnabled(store, uiState, id, en) }
             },
             onOpenPermissions = {
                 uiState.permissionErrorMessage = null
                 uiState.permissionCardId = it
             },
             onPreview = { id ->
-                runGuarded("加载卡片预览") {
-                    val loaded = withContext(Dispatchers.IO) { store.loadCard(id) }
-                    if (loaded == null) {
-                        uiState.reportError("无法加载卡片预览：$id")
-                    } else {
-                        uiState.clearStatus()
-                        uiState.previewInstalled = stageLoadedCardForPreview(loaded)
-                    }
-                }
+                runGuarded("加载卡片预览") { loadCustomCardForPreview(store, uiState, id) }
             },
             onShare = { rec ->
-                runGuarded("分享卡片") {
-                    exportAndShareCustomCardZip(context, store, rec)
-                        .onSuccess { uiState.reportSuccess("已导出干净卡片包「${rec.manifest.name}」（不含私有存储数据）") }
-                        .onFailure { uiState.reportError("分享失败：${it.message ?: "导出异常"}") }
-                }
+                runGuarded("分享卡片") { shareCustomCardPackage(context, store, uiState, rec) }
             },
             onRequestDelete = {
                 uiState.deleteErrorMessage = null
                 uiState.pendingDeleteId = it
             },
             onInstallSamples = ::installSamples,
-            onDismiss = { uiState.showManagerDialog = false }
+            onDismiss = { if (canDismissBusyDialog(uiState.busy)) uiState.showManagerDialog = false }
         )
     }
-    CustomCardCardItemSubDialogs(store = store, cards = cards, uiState = uiState, runGuarded = ::runGuarded)
+    CustomCardCardItemSubDialogs(store = store, cards = cards, uiState = uiState, runGuarded = runGuarded)
 }
 
-@NonRestartableComposable
+private fun launchGuardedCustomCardOp(
+    scope: kotlinx.coroutines.CoroutineScope,
+    uiState: CustomCardManagerUiState,
+    actionLabel: String,
+    block: suspend () -> Unit
+) {
+    if (uiState.busy) return
+    uiState.busy = true
+    scope.launch {
+        try {
+            runCatchingCancellable { block() }.onFailure { err ->
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.CUSTOM_CARD,
+                    "CARD_MANAGER_UI_IO_FAIL",
+                    "$actionLabel: ${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+                )
+                uiState.reportError("${actionLabel}失败：${err.message ?: err.javaClass.simpleName}")
+            }
+        } finally {
+            uiState.busy = false
+        }
+    }
+}
+
+private suspend fun toggleCustomCardEnabled(
+    store: CustomCardPackageStore,
+    uiState: CustomCardManagerUiState,
+    id: String,
+    enabled: Boolean
+) {
+    val ok = withContext(Dispatchers.IO) { store.setEnabled(id, enabled) }
+    if (ok) uiState.clearStatus() else uiState.reportError("更新卡片状态失败：$id")
+}
+
+private suspend fun loadCustomCardForPreview(
+    store: CustomCardPackageStore,
+    uiState: CustomCardManagerUiState,
+    id: String
+) {
+    val loaded = withContext(Dispatchers.IO) { store.loadCard(id) }
+    if (loaded == null) {
+        uiState.reportError("无法加载卡片预览：$id")
+    } else {
+        uiState.clearStatus()
+        uiState.previewInstalled = stageLoadedCardForPreview(loaded)
+    }
+}
+
+private suspend fun shareCustomCardPackage(
+    context: Context,
+    store: CustomCardPackageStore,
+    uiState: CustomCardManagerUiState,
+    rec: CustomCardInstallRecord
+) {
+    exportAndShareCustomCardZip(context, store, rec)
+        .onSuccess { uiState.reportSuccess("已导出干净卡片包「${rec.manifest.name}」（不含私有存储数据）") }
+        .onFailure { uiState.reportError("分享失败：${it.message ?: "导出异常"}") }
+}
+
 @Composable
 private fun CustomCardCardItemSubDialogs(
     store: CustomCardPackageStore,
@@ -430,12 +481,12 @@ private fun CustomCardCardItemSubDialogs(
     uiState: CustomCardManagerUiState,
     runGuarded: (String, suspend () -> Unit) -> Unit
 ) {
+    LaunchedEffect(cards, uiState.permissionCardId, uiState.pendingDeleteId, uiState.busy) {
+        uiState.reconcileMissingCardDialogs(cards.mapTo(HashSet(cards.size * 2)) { it.manifest.id })
+    }
     uiState.permissionCardId?.let { cardId ->
         val record = cards.firstOrNull { it.manifest.id == cardId }
-        if (record == null) {
-            uiState.permissionCardId = null
-            uiState.permissionErrorMessage = null
-        } else {
+        if (record != null) {
             CustomCardPermissionsDialog(
                 record = record,
                 busy = uiState.busy,

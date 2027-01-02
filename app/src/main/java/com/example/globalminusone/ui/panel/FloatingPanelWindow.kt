@@ -83,6 +83,7 @@ import kotlin.math.roundToInt
 
 internal const val FLOATING_WINDOW_CORNER_DP = OverlayChromeRadiiDp.FLOATING_WINDOW_CORNER
 internal const val FLOATING_WINDOW_BORDER_DP = OverlayChromeRadiiDp.FLOATING_WINDOW_BORDER
+private const val FLOATING_WINDOW_RESIZE_BAR_DP = 24
 
 internal val LocalFloatingWindowContentVisible = compositionLocalOf { true }
 
@@ -207,6 +208,7 @@ private fun FloatingWindowMeasurer(
     val configuration = LocalConfiguration.current
     val imeBottom = WindowInsets.ime.getBottom(density)
     var containerTop by remember { mutableFloatStateOf(0f) }
+    var pendingGeometryCommit by remember(state) { mutableStateOf(false) }
     val screenHeight = rememberScreenHeightPx(view, configuration.orientation, configuration.screenHeightDp)
     val commitGeometry by rememberUpdatedState(onCommitGeometry)
 
@@ -227,14 +229,39 @@ private fun FloatingWindowMeasurer(
         )
         val headerPx = with(density) { headerHeightDp.coerceIn(36, 56).dp.toPx() }
         val shown = floatingWindowPresentationBounds(window, availableH, visibleH, headerPx, state.yFraction, contentVisible)
+        val flushGeometryCommit: () -> Unit = {
+            val sw = state.widthFraction.coerceIn(minW / availableW, 1f)
+            val sh = state.heightFraction.coerceIn(minH / availableH, 1f)
+            val svh = if (contentVisible) sh else headerPx.coerceAtMost(availableH) / availableH
+            commitGeometry(
+                sw,
+                sh,
+                state.xFraction.coerceIn(0f, (1f - sw).coerceAtLeast(0f)),
+                state.yFraction.coerceIn(0f, (1f - svh).coerceAtLeast(0f))
+            )
+        }
+        val latestFlush by rememberUpdatedState(flushGeometryCommit)
+        LaunchedEffect(imeBottom, pendingGeometryCommit) {
+            if (imeBottom <= 0 && pendingGeometryCommit) {
+                pendingGeometryCommit = false
+                latestFlush()
+            }
+        }
+        DisposableEffect(state) {
+            onDispose {
+                if (pendingGeometryCommit) {
+                    pendingGeometryCommit = false
+                    latestFlush()
+                }
+            }
+        }
         val saveGeo: () -> Unit = {
             onUserAdjust()
             if (imeBottom <= 0) {
-                val sw = state.widthFraction.coerceIn(minW / availableW, 1f)
-                val sh = state.heightFraction.coerceIn(minH / availableH, 1f)
-                val svh = if (contentVisible) sh else headerPx.coerceAtMost(availableH) / availableH
-                commitGeometry(sw, sh, state.xFraction.coerceIn(0f, (1f - sw).coerceAtLeast(0f)),
-                    state.yFraction.coerceIn(0f, (1f - svh).coerceAtLeast(0f)))
+                pendingGeometryCommit = false
+                flushGeometryCommit()
+            } else {
+                pendingGeometryCommit = true
             }
         }
         val dragMod = FloatingDragHandleMod(
@@ -423,6 +450,17 @@ private fun FloatingWindowHeaderRow(
     }
 }
 
+internal fun resolveFloatingWindowBodyHeightPx(
+    contentVisible: Boolean,
+    constraintMaxHeightPx: Int,
+    lastExpandedHeightPx: Int,
+    fallbackExpandedHeightPx: Int
+): Int = when {
+    contentVisible && constraintMaxHeightPx > 0 -> constraintMaxHeightPx
+    lastExpandedHeightPx > 0 -> lastExpandedHeightPx
+    else -> fallbackExpandedHeightPx.coerceAtLeast(0)
+}
+
 @NonRestartableComposable
 @Composable
 private fun FloatingWindowBodyFrame(
@@ -434,12 +472,23 @@ private fun FloatingWindowBodyFrame(
 ) {
     val density = LocalDensity.current
     val headerPx = with(density) { headerDp.dp.toPx() }
-    val resizePx = with(density) { 24.dp.toPx() }
+    val resizePx = with(density) { FLOATING_WINDOW_RESIZE_BAR_DP.dp.toPx() }
+    val fallbackExpandedPx = ((shownHeightPx.takeIf { it.isFinite() } ?: 0f) - headerPx - resizePx)
+        .takeIf { it.isFinite() }?.roundToInt()?.coerceAtLeast(0) ?: 0
+    val lastExpandedHeightPx = remember { intArrayOf(0) }
     val semMod = if (contentVisible) Modifier else Modifier.clearAndSetSemantics {}
     Box(
         modifier.fillMaxWidth().focusProperties { canFocus = contentVisible }.then(semMod)
             .layout { measurable, bodyConstraints ->
-                val bodyH = (shownHeightPx - headerPx - resizePx).roundToInt().coerceAtLeast(0)
+                if (contentVisible && bodyConstraints.maxHeight > 0) {
+                    lastExpandedHeightPx[0] = bodyConstraints.maxHeight
+                }
+                val bodyH = resolveFloatingWindowBodyHeightPx(
+                    contentVisible = contentVisible,
+                    constraintMaxHeightPx = bodyConstraints.maxHeight,
+                    lastExpandedHeightPx = lastExpandedHeightPx[0],
+                    fallbackExpandedHeightPx = fallbackExpandedPx
+                )
                 val placeable = measurable.measure(Constraints.fixed(bodyConstraints.maxWidth, bodyH))
                 layout(bodyConstraints.maxWidth, if (contentVisible) bodyConstraints.maxHeight else 0) {
                     if (contentVisible) placeable.placeRelative(0, 0)
@@ -516,7 +565,7 @@ private fun FloatingWindowResizeBar(
     onSaveGeometry: () -> Unit
 ) {
     Column(
-        Modifier.fillMaxWidth().height(24.dp).background(tokens.surfaceWell)
+        Modifier.fillMaxWidth().height(FLOATING_WINDOW_RESIZE_BAR_DP.dp).background(tokens.surfaceWell)
             .floatingWindowResize(state, title, availableW, availableH, minW, minH, imeBottom, onSaveGeometry)
     ) {
         HorizontalDivider(thickness = 1.dp, color = tokens.hairline)

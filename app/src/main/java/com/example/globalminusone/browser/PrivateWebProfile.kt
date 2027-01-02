@@ -11,6 +11,9 @@ import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.storage.AppPrefs
 import java.util.UUID
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /** UI-thread only. A private WebView must be destroyed before its profile is deleted. */
 internal class PrivateWebProfile(context: Context) {
@@ -27,9 +30,9 @@ internal class PrivateWebProfile(context: Context) {
         if (activeName != null || !cleanupStaleOnStartup(appContext)) return false
         if (!supported()) return false
         val name = PREFIX + UUID.randomUUID().toString()
-        val prefs = AppPrefs.open(appContext, AppPrefs.PRIVATE_WEB_PROFILES)
-        // Register first so a crash between profile creation and attachment remains recoverable.
-        if (!prefs.edit().putStringSet(KEY_PENDING, pendingNames(appContext) + name).commit()) return false
+        // Register in memory and enqueue durable off-UI commit before profile creation so a crash remains recoverable
+        // without blocking the UI thread on synchronous SharedPreferences.Editor.commit().
+        addPending(appContext, name)
         return runCatchingCancellable {
             ProfileStore.getInstance().getOrCreateProfile(name)
             lifecycle = PrivateProfileLifecycle()
@@ -90,19 +93,76 @@ internal class PrivateWebProfile(context: Context) {
         private const val KEY_PENDING = "pending_profile_names"
         private const val PREFIX = "globalminusone_ephemeral_"
         private val activeNames = mutableSetOf<String>()
+        private val pendingLock = Any()
+        private var pendingCache: MutableSet<String>? = null
+        private val persistExecutor = ThreadPoolExecutor(1, 1, 30L, TimeUnit.SECONDS, LinkedBlockingQueue()) { r ->
+            Thread(r, "gmo-private-web-profile-io").apply { isDaemon = true }
+        }.apply { allowCoreThreadTimeOut(true) }
 
         @UiThread fun configureThirdPartyCookies(view: WebView, profile: PrivateWebProfile, privateMode: Boolean) {
             if (privateMode) profile.applyThirdPartyCookiePolicy(view)
             else android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(view, false)
         }
 
-        private fun pendingNames(context: Context): Set<String> = AppPrefs.open(context, AppPrefs.PRIVATE_WEB_PROFILES)
-            .getStringSet(KEY_PENDING, emptySet()).orEmpty()
-            .filterTo(mutableSetOf()) { it.startsWith(PREFIX) }
+        internal fun pendingNames(context: Context): Set<String> = synchronized(pendingLock) {
+            val cached = pendingCache
+            if (cached != null) return@synchronized cached.toSet()
+            val loaded = AppPrefs.open(context, AppPrefs.PRIVATE_WEB_PROFILES)
+                .getStringSet(KEY_PENDING, emptySet()).orEmpty()
+                .filterTo(mutableSetOf()) { it.startsWith(PREFIX) }
+            pendingCache = loaded
+            loaded.toSet()
+        }
 
-        private fun removePending(context: Context, name: String) {
-            val prefs = AppPrefs.open(context, AppPrefs.PRIVATE_WEB_PROFILES)
-            prefs.edit().putStringSet(KEY_PENDING, pendingNames(context) - name).commit()
+        internal fun addPending(context: Context, name: String) {
+            val appCtx = context.applicationContext ?: context
+            val snapshot = synchronized(pendingLock) {
+                val set = pendingCache ?: AppPrefs.open(appCtx, AppPrefs.PRIVATE_WEB_PROFILES)
+                    .getStringSet(KEY_PENDING, emptySet()).orEmpty()
+                    .filterTo(mutableSetOf()) { it.startsWith(PREFIX) }
+                    .also { pendingCache = it }
+                set.add(name)
+                set.toSet()
+            }
+            enqueuePersistPending(appCtx, snapshot)
+        }
+
+        internal fun removePending(context: Context, name: String) {
+            val appCtx = context.applicationContext ?: context
+            val snapshot = synchronized(pendingLock) {
+                val set = pendingCache ?: AppPrefs.open(appCtx, AppPrefs.PRIVATE_WEB_PROFILES)
+                    .getStringSet(KEY_PENDING, emptySet()).orEmpty()
+                    .filterTo(mutableSetOf()) { it.startsWith(PREFIX) }
+                    .also { pendingCache = it }
+                set.remove(name)
+                set.toSet()
+            }
+            enqueuePersistPending(appCtx, snapshot)
+        }
+
+        private fun enqueuePersistPending(appCtx: Context, snapshot: Set<String>) {
+            persistExecutor.execute {
+                val ok = runCatchingCancellable {
+                    AppPrefs.open(appCtx, AppPrefs.PRIVATE_WEB_PROFILES)
+                        .edit().putStringSet(KEY_PENDING, snapshot).commit()
+                }.getOrDefault(false)
+                if (!ok) {
+                    AppRuntimeLogStore.warn(
+                        RuntimeLogCategory.BROWSER,
+                        "PRIVATE_PROFILE_PERSIST_FAIL",
+                        "无痕浏览器 Profile 待清理名单后台写盘失败"
+                    )
+                }
+            }
+        }
+
+        internal fun awaitPendingPersistenceForTest() {
+            persistExecutor.submit {}.get(5, TimeUnit.SECONDS)
+        }
+
+        internal fun resetCacheForTest() = synchronized(pendingLock) {
+            pendingCache = null
+            activeNames.clear()
         }
 
         /** Reads only a small preference when there is no private-profile residue. */

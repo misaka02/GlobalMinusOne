@@ -23,7 +23,7 @@ internal class FileStorageAnalyzerEngine(
     private val duplicateCache: MutableMap<String, DuplicateCacheEntry> = sharedDuplicates
 ) {
     internal data class ScanCacheEntry(val permissions: String, val value: FileScanResult)
-    internal data class DuplicateCacheEntry(val permissions: String, val value: List<DuplicateFileGroup>)
+    internal data class DuplicateCacheEntry(val permissions: String, val value: DuplicateScanResult)
 
     fun clearCache() {
         synchronized(scanCache) { scanCache.clear() }
@@ -44,7 +44,10 @@ internal class FileStorageAnalyzerEngine(
         }
     }
 
-    fun cachedDuplicates(location: BrowserLocation): List<DuplicateFileGroup>? {
+    fun cachedDuplicates(location: BrowserLocation): List<DuplicateFileGroup>? =
+        cachedDuplicateScan(location)?.groups
+
+    fun cachedDuplicateScan(location: BrowserLocation): DuplicateScanResult? {
         checkRead(location)
         val permissions = permissionKey()
         return synchronized(duplicateCache) {
@@ -71,7 +74,7 @@ internal class FileStorageAnalyzerEngine(
                 for (k in duplicateCache.keys.toList()) {
                     val c = duplicateCache[k] ?: continue
                     if (FileRenameRemapper.canRemapCacheKeyInPlace(k, entry)) {
-                        duplicateCache[k] = c.copy(value = c.value.withoutDeletedKeys(keySet))
+                        duplicateCache[k] = c.copy(value = c.value.copy(groups = c.value.groups.withoutDeletedKeys(keySet)))
                     } else {
                         duplicateCache.remove(k)
                     }
@@ -116,9 +119,9 @@ internal class FileStorageAnalyzerEngine(
                     duplicateCache.remove(k)
                     continue
                 }
-                val affectedKeys = collectKeysInDeletedDirectory(c.value, deletedPrefix)
+                val affectedKeys = collectKeysInDeletedDirectory(c.value.groups, deletedPrefix)
                 if (affectedKeys.isNotEmpty()) {
-                    duplicateCache[k] = c.copy(value = c.value.withoutDeletedKeys(affectedKeys))
+                    duplicateCache[k] = c.copy(value = c.value.copy(groups = c.value.groups.withoutDeletedKeys(affectedKeys)))
                 }
             }
         }
@@ -157,7 +160,7 @@ internal class FileStorageAnalyzerEngine(
             c.copy(value = c.value.withRenamed(oldEntry, updatedEntry))
         }
         FileRenameRemapper.remapOrEvictCacheMap(duplicateCache, oldEntry) { c ->
-            c.copy(value = c.value.withRenamed(oldEntry, updatedEntry))
+            c.copy(value = c.value.copy(groups = c.value.groups.withRenamed(oldEntry, updatedEntry)))
         }
     }
 
@@ -256,38 +259,63 @@ internal class FileStorageAnalyzerEngine(
         force: Boolean = false,
         maxFileBytes: Long = 128L * 1024 * 1024,
         onProgress: suspend (FileScanProgress) -> Unit = {}
-    ): List<DuplicateFileGroup> = withContext(ioDispatcher) {
-        if (!force) cachedDuplicates(location)?.let { return@withContext it }
+    ): List<DuplicateFileGroup> = findDuplicateFilesDetailed(location, force, maxFileBytes, onProgress).groups
+
+    suspend fun findDuplicateFilesDetailed(
+        location: BrowserLocation,
+        force: Boolean = false,
+        maxFileBytes: Long = 128L * 1024 * 1024,
+        onProgress: suspend (FileScanProgress) -> Unit = {}
+    ): DuplicateScanResult = withContext(ioDispatcher) {
+        if (!force) cachedDuplicateScan(location)?.let { return@withContext it }
         checkRead(location)
         val permissions = permissionKey()
         val walk = collectDuplicateSizeBuckets(location, permissions, maxFileBytes, onProgress)
-        val candidateBuckets = walk.bySize.entries
+        val truncationReasons = mutableListOf<String>()
+        if (walk.visitedTruncated) {
+            truncationReasons += "遍历文件数达到单次上限（$MAX_DUPLICATE_VISITED 项）"
+        }
+        val allEligibleBuckets = walk.bySize.entries
             .filter { it.value.size >= 2 }
             .sortedByDescending { it.key * (it.value.size - 1) }
-            .take(MAX_DUPLICATE_BUCKETS)
+        if (allEligibleBuckets.size > MAX_DUPLICATE_BUCKETS) {
+            truncationReasons += "同体积候选分组超过上限（仅校验前 $MAX_DUPLICATE_BUCKETS 组）"
+        }
+        val candidateBuckets = allEligibleBuckets.take(MAX_DUPLICATE_BUCKETS)
+        var bucketEntryTruncated = false
         val duplicateGroups = ArrayList<DuplicateFileGroup>()
         for ((sizeBytes, bucket) in candidateBuckets) {
             currentCoroutineContext().ensureActive()
             check(permissionKey() == permissions) { "权限发生变化，重复文件比对已中止" }
+            if (bucket.size > MAX_FILES_PER_BUCKET) bucketEntryTruncated = true
             duplicateGroups.addAll(
                 hashDuplicateBucket(sizeBytes, bucket.take(MAX_FILES_PER_BUCKET), maxFileBytes, walk, onProgress)
             )
+        }
+        if (bucketEntryTruncated) {
+            truncationReasons += "单个同体积分组文件数超过上限（每组仅校验前 $MAX_FILES_PER_BUCKET 个）"
         }
         currentCoroutineContext().ensureActive()
         checkRead(location)
         check(permissionKey() == permissions) { "权限发生变化，重复文件比对已废弃" }
         val sorted = duplicateGroups.sortedByDescending { it.wastedBytes }
+        val result = DuplicateScanResult(
+            groups = sorted,
+            truncated = truncationReasons.isNotEmpty(),
+            truncationReasons = truncationReasons.toList()
+        )
         synchronized(duplicateCache) {
-            duplicateCache[location.key] = DuplicateCacheEntry(permissions, sorted)
+            duplicateCache[location.key] = DuplicateCacheEntry(permissions, result)
             while (duplicateCache.size > MAX_CACHED_ROOTS) duplicateCache.remove(duplicateCache.keys.first())
         }
-        sorted
+        result
     }
 
     private data class DuplicateWalkState(
         val bySize: Map<Long, MutableList<BrowserEntry>>,
         val visited: Int,
-        val directories: Int
+        val directories: Int,
+        val visitedTruncated: Boolean
     )
 
     private suspend fun collectDuplicateSizeBuckets(
@@ -316,7 +344,8 @@ internal class FileStorageAnalyzerEngine(
                 bySize = bySize
             )
         }
-        return DuplicateWalkState(bySize, visited, directories)
+        val visitedTruncated = visited >= MAX_DUPLICATE_VISITED && queue.isNotEmpty()
+        return DuplicateWalkState(bySize, visited, directories, visitedTruncated)
     }
 
     private suspend fun recordDuplicateFolderChildren(

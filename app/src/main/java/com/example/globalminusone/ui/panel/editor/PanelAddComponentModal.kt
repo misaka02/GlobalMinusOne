@@ -37,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -53,11 +54,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.core.ports.ActionPickerKind
 import com.example.globalminusone.core.ports.ActionPickerRequest
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.policy.TabletAdaptiveUiPolicy
 import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.system.AppAndIntentLauncher
@@ -70,6 +74,7 @@ import com.example.globalminusone.theme.GmoColors
 import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.theme.GmoTypography
 import com.example.globalminusone.ui.AppIcons as Icons
+import com.example.globalminusone.ui.collectStateSlice
 import com.example.globalminusone.ui.motion.overlayScrim
 import com.example.globalminusone.ui.motion.overlaySheetMotion
 import com.example.globalminusone.ui.panel.LocalFolderReturnState
@@ -79,8 +84,173 @@ import com.example.globalminusone.ui.panel.currentPanelOverlayTokens
 import com.example.globalminusone.ui.shared.GmoSectionCaption
 import com.example.globalminusone.ui.shared.GmoSectionCard
 import com.example.globalminusone.ui.shared.activityEntryRequestsOrNull
+import java.net.IDN
+import java.net.URI
+import java.net.URL
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+internal sealed interface AddModalScanState<out T> {
+    data object Idle : AddModalScanState<Nothing>
+    data object Loading : AddModalScanState<Nothing>
+    data class Ready<T>(val data: T) : AddModalScanState<T>
+    data class Failed(val message: String) : AddModalScanState<Nothing>
+}
+
+internal suspend fun <T> runSafeAddModalScan(
+    logCode: String,
+    failureMessage: String,
+    block: suspend () -> T
+): AddModalScanState<T> = runCatchingCancellable {
+    block()
+}.fold(
+    onSuccess = { AddModalScanState.Ready(it) },
+    onFailure = { err ->
+        AppRuntimeLogStore.warn(
+            RuntimeLogCategory.OVERLAY,
+            logCode,
+            "$failureMessage: ${err.javaClass.simpleName}: ${err.message.orEmpty()}"
+        )
+        AddModalScanState.Failed(failureMessage)
+    }
+)
+
+/**
+ * Manages a sub-page scan lifecycle so cancelling mid-scan resets [AddModalScanState.Loading]
+ * back to [AddModalScanState.Idle] without letting an older cancelled run clobber a newer run.
+ */
+internal class AddModalScanController<T>(
+    initialState: AddModalScanState<T> = AddModalScanState.Idle
+) {
+    var state by mutableStateOf(initialState)
+        private set
+
+    private var activeRunToken: Any? = null
+
+    suspend fun runIfNeeded(
+        logCode: String,
+        failureMessage: String,
+        block: suspend () -> T
+    ) {
+        if (state is AddModalScanState.Ready) return
+        val token = Any()
+        activeRunToken = token
+        state = AddModalScanState.Loading
+        var settled = false
+        try {
+            val result = runSafeAddModalScan(
+                logCode = logCode,
+                failureMessage = failureMessage,
+                block = block
+            )
+            settled = true
+            if (activeRunToken === token) {
+                state = result
+            }
+        } finally {
+            if (!settled && activeRunToken === token) {
+                activeRunToken = null
+                if (state is AddModalScanState.Loading) {
+                    state = AddModalScanState.Idle
+                }
+            }
+        }
+    }
+}
+
+internal fun consumePendingCustomCardImportOnExit(
+    pending: com.example.globalminusone.data.customcard.PanelCustomCardImportResult?
+): Boolean = pending?.let {
+    com.example.globalminusone.data.customcard.CustomCardPanelImportBridge.consume(it.sequence)
+} ?: false
+
+internal enum class AddActionPickerOutcome {
+    LAUNCHED,
+    LAYOUT_LOCKED,
+    INVALID_TARGET_PAGE,
+    LAUNCH_FAILED
+}
+
+internal fun launchAddComponentActionPicker(
+    repository: MinusOneRepository,
+    targetPageId: String?,
+    launchPicker: (pageId: String) -> Boolean,
+    onLaunched: () -> Unit
+): AddActionPickerOutcome {
+    val latest = repository.state.value
+    if (latest.advancedConfig.layoutLocked) return AddActionPickerOutcome.LAYOUT_LOCKED
+    val pageId = targetPageId?.takeIf { id -> latest.pages.any { it.id == id } }
+        ?: return AddActionPickerOutcome.INVALID_TARGET_PAGE
+    if (!launchPicker(pageId)) return AddActionPickerOutcome.LAUNCH_FAILED
+    onLaunched()
+    return AddActionPickerOutcome.LAUNCHED
+}
+
+private val BOOKMARK_SCHEME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:")
+private val BOOKMARK_HOST_PORT_REGEX = Regex("^[^ /:@]+:[0-9]+(?:[/?#].*)?$")
+private val BOOKMARK_IPV4_REGEX = Regex("^(?:[0-9]{1,3}\\.){3}[0-9]{1,3}(?:[:/?#].*)?$")
+
+/** Validates and normalizes user bookmark input, strictly permitting only http/https destinations. */
+internal fun normalizeWebsiteBookmarkUrl(rawInput: String): String? {
+    val candidate = buildWebsiteBookmarkCandidate(rawInput) ?: return null
+    return canonicalizeHttpBookmarkUrl(candidate)
+}
+
+private fun sanitizeBookmarkRawInput(rawInput: String): String? {
+    if (rawInput.length > 8192 || rawInput.any { it.code < 32 || it.code == 127 }) return null
+    val trimmed = rawInput.trim()
+    return trimmed.takeIf { it.isNotEmpty() && !it.any(Char::isWhitespace) }
+}
+
+private fun buildWebsiteBookmarkCandidate(rawInput: String): String? {
+    val trimmed = sanitizeBookmarkRawInput(rawInput) ?: return null
+    if (trimmed.startsWith("https://", ignoreCase = true)) {
+        val rest = trimmed.substring(8)
+        return rest.takeIf { it.isNotEmpty() }?.let { "https://$it" }
+    }
+    if (trimmed.startsWith("http://", ignoreCase = true)) {
+        val rest = trimmed.substring(7)
+        return rest.takeIf { it.isNotEmpty() }?.let { "http://$it" }
+    }
+    val hostPort = BOOKMARK_HOST_PORT_REGEX.matches(trimmed)
+    if (!hostPort && BOOKMARK_SCHEME_REGEX.containsMatchIn(trimmed)) return null
+    if (!hostPort && !looksLikeBookmarkHost(trimmed)) return null
+    val scheme = if (hostPort || isLocalBookmarkHost(trimmed)) "http" else "https"
+    return "$scheme://$trimmed"
+}
+
+private fun looksLikeBookmarkHost(hostCandidate: String): Boolean {
+    val segment = hostCandidate.substringBefore('/').substringBefore('?').substringBefore('#')
+    return '.' in segment ||
+        segment.substringBefore(':').equals("localhost", ignoreCase = true) ||
+        segment.startsWith("[")
+}
+
+private fun isLocalBookmarkHost(hostCandidate: String): Boolean =
+    hostCandidate.startsWith("localhost", ignoreCase = true) ||
+        BOOKMARK_IPV4_REGEX.matches(hostCandidate) ||
+        hostCandidate.startsWith("[")
+
+private fun canonicalizeHttpBookmarkUrl(candidate: String): String? = runCatchingCancellable {
+    val parsed = URL(candidate)
+    val protocol = parsed.protocol.lowercase(Locale.ROOT)
+    val rawHost = parsed.host
+    val invalidMeta = (protocol != "http" && protocol != "https") ||
+        rawHost.isNullOrBlank() ||
+        parsed.userInfo != null ||
+        parsed.port !in -1..65535
+    if (invalidMeta || hasMalformedHostDots(rawHost!!)) return@runCatchingCancellable null
+    val asciiHost = if (rawHost.startsWith("[")) rawHost else IDN.toASCII(rawHost, IDN.USE_STD3_ASCII_RULES)
+    if (asciiHost.isBlank()) return@runCatchingCancellable null
+    val suffix = candidate.substring(candidate.indexOf("://") + 3 + parsed.authority.length)
+    val portSuffix = if (parsed.port >= 0) ":${parsed.port}" else ""
+    val uri = URI("$protocol://$asciiHost$portSuffix$suffix")
+    if (uri.host.isNullOrBlank()) null else uri.toASCIIString()
+}.getOrNull()
+
+private fun hasMalformedHostDots(host: String): Boolean =
+    host.startsWith(".") || host.endsWith(".") || ".." in host
 
 data class AddCategoryItem(
     val id: Int,
@@ -104,12 +274,13 @@ fun AddComponentModal(
 ) {
     val context = LocalContext.current
     val folderReturn = LocalFolderReturnState.current
+    val pages by repository.collectStateSlice("add_component_pages") { it.pages }
     val pendingCustomCardImport by com.example.globalminusone.data.customcard.CustomCardPanelImportBridge
         .pending
         .collectAsState()
-    val targetPageId = remember(repository, lockedTargetPageId, pendingCustomCardImport?.target?.pageId) {
+    val targetPageId = remember(pages, currentPageIndex, lockedTargetPageId, pendingCustomCardImport?.target?.pageId) {
         resolveAddComponentTargetPageId(
-            pages = repository.state.value.pages,
+            pages = pages,
             pendingImportPageId = pendingCustomCardImport?.target?.pageId,
             lockedTargetPageId = lockedTargetPageId,
             fallbackPageIndex = currentPageIndex
@@ -122,29 +293,46 @@ fun AddComponentModal(
         if (pendingCustomCardImport != null) activeSubPage = "CUSTOM_CARD"
     }
     var categoryQuery by remember { mutableStateOf("") }
-    var shortcutSnapshot by remember { mutableStateOf<DeviceShortcutsSnapshot?>(null) }
-    var loadingShortcuts by remember { mutableStateOf(false) }
+    val shortcutScan = remember { AddModalScanController<DeviceShortcutsSnapshot>() }
+    var shortcutRetryToken by remember { mutableIntStateOf(0) }
     var selectedGroup by rememberSaveable { mutableStateOf("全部") }
-    var installedApps by remember { mutableStateOf<List<InstalledAppInfo>>(emptyList()) }
-    LaunchedEffect(activeSubPage) {
-        if (activeSubPage == "SHORTCUT" && shortcutSnapshot == null) {
-            loadingShortcuts = true
-            shortcutSnapshot = withContext(Dispatchers.IO) { DeviceShortcutDiscovery.scan(context) }
-            loadingShortcuts = false
+    val appsScan = remember { AddModalScanController<List<InstalledAppInfo>>() }
+    var appsRetryToken by remember { mutableIntStateOf(0) }
+    LaunchedEffect(activeSubPage, shortcutRetryToken) {
+        if (activeSubPage == "SHORTCUT") {
+            shortcutScan.runIfNeeded(
+                logCode = "ADD_MODAL_SHORTCUT_SCAN_FAIL",
+                failureMessage = "扫描本机快捷方式失败，已保留内置预设，点击可重试"
+            ) {
+                withContext(Dispatchers.IO) { DeviceShortcutDiscovery.scan(context) }
+            }
         }
     }
     var websiteTitle by remember { mutableStateOf("") }
     var websiteUrl by remember { mutableStateOf("https://") }
 
-    LaunchedEffect(activeSubPage) {
-        if (activeSubPage == "APP" && installedApps.isEmpty()) {
-            installedApps = withContext(Dispatchers.IO) {
-                AppAndIntentLauncher.getInstalledApps(context)
+    LaunchedEffect(activeSubPage, appsRetryToken) {
+        if (activeSubPage == "APP") {
+            appsScan.runIfNeeded(
+                logCode = "ADD_MODAL_APP_SCAN_FAIL",
+                failureMessage = "读取已安装应用失败，请检查系统权限后重试"
+            ) {
+                withContext(Dispatchers.IO) { AppAndIntentLauncher.getInstalledApps(context) }
             }
         }
     }
 
     val categories = remember { buildAddCatalogCategories() }
+
+    val dismissWithCleanup: () -> Unit = {
+        consumePendingCustomCardImportOnExit(pendingCustomCardImport)
+        onDismiss()
+    }
+
+    val completeWithCleanup: () -> Unit = {
+        consumePendingCustomCardImportOnExit(pendingCustomCardImport)
+        onComplete()
+    }
 
     fun addAndDismiss(item: ComponentItem, toastMsg: String): Boolean {
         val pageId = targetPageId
@@ -156,34 +344,45 @@ fun AddComponentModal(
         }
         repository.selectComponent(prepared.id)
         Toast.makeText(context, toastMsg, Toast.LENGTH_SHORT).show()
-        onComplete()
+        completeWithCleanup()
         return true
     }
 
     fun selectAction(kind: ActionPickerKind, shortcutComponent: String? = null) {
-        val latest = repository.state.value
-        val pageId = targetPageId?.takeIf { id -> latest.pages.any { it.id == id } } ?: return
-        if (latest.advancedConfig.layoutLocked) return
-        folderReturn?.clear()
-        onComplete()
-        com.example.globalminusone.service.OverlayService.start(
-            context,
-            com.example.globalminusone.service.OverlayService.ACTION_CLOSE_PANEL
+        val outcome = launchAddComponentActionPicker(
+            repository = repository,
+            targetPageId = targetPageId,
+            launchPicker = { pageId ->
+                context.activityEntryRequestsOrNull()?.openActionPicker(
+                    ActionPickerRequest(
+                        kind, pageId, targetContainerId, beforeComponentId, shortcutComponent,
+                        targetGridCell?.first ?: -1, targetGridCell?.second ?: -1
+                    )
+                ) == true
+            },
+            onLaunched = {
+                folderReturn?.clear()
+                completeWithCleanup()
+                com.example.globalminusone.service.OverlayService.start(
+                    context,
+                    com.example.globalminusone.service.OverlayService.ACTION_CLOSE_PANEL
+                )
+            }
         )
-        val launched = context.activityEntryRequestsOrNull()?.openActionPicker(
-            ActionPickerRequest(
-                kind, pageId, targetContainerId, beforeComponentId, shortcutComponent,
-                targetGridCell?.first ?: -1, targetGridCell?.second ?: -1
-            )
-        ) == true
-        if (!launched) {
-            Toast.makeText(context, "无法打开选择器页面", Toast.LENGTH_SHORT).show()
+        when (outcome) {
+            AddActionPickerOutcome.LAUNCHED -> Unit
+            AddActionPickerOutcome.LAYOUT_LOCKED ->
+                Toast.makeText(context, "布局已锁定，请先解锁", Toast.LENGTH_SHORT).show()
+            AddActionPickerOutcome.INVALID_TARGET_PAGE ->
+                Toast.makeText(context, "原页面已失效，请重新打开", Toast.LENGTH_SHORT).show()
+            AddActionPickerOutcome.LAUNCH_FAILED ->
+                Toast.makeText(context, "无法打开选择器页面", Toast.LENGTH_SHORT).show()
         }
     }
 
     val palette = LocalPanelPalette.current
     val tokens = currentPanelOverlayTokens(palette)
-    PropertyModalBack { if (activeSubPage != null) activeSubPage = null else onDismiss() }
+    PropertyModalBack { if (activeSubPage != null) activeSubPage = null else dismissWithCleanup() }
 
     GlobalMinusOneTheme(darkTheme = palette.isDark) {
         val colors = GmoTheme.colors
@@ -195,7 +394,7 @@ fun AddComponentModal(
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null
-                ) { onDismiss() }
+                ) { dismissWithCleanup() }
         ) {
             BoxWithConstraints(
                 modifier = Modifier
@@ -242,7 +441,7 @@ fun AddComponentModal(
                             targetGridCell = targetGridCell,
                             colors = colors,
                             onBack = { activeSubPage = null },
-                            onDismiss = onDismiss
+                            onDismiss = dismissWithCleanup
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -251,9 +450,8 @@ fun AddComponentModal(
                                 categories = categories,
                                 categoryQuery = categoryQuery,
                                 selectedGroup = selectedGroup,
-                                installedApps = installedApps,
-                                shortcutSnapshot = shortcutSnapshot,
-                                loadingShortcuts = loadingShortcuts,
+                                appsScanState = appsScan.state,
+                                shortcutScanState = shortcutScan.state,
                                 websiteTitle = websiteTitle,
                                 websiteUrl = websiteUrl,
                                 pendingCustomCardImport = pendingCustomCardImport,
@@ -266,13 +464,15 @@ fun AddComponentModal(
                                 colors = colors,
                                 onQueryChange = { categoryQuery = it },
                                 onSelectGroup = { selectedGroup = it },
+                                onRetryApps = { appsRetryToken += 1 },
+                                onRetryShortcuts = { shortcutRetryToken += 1 },
                                 onWebsiteTitleChange = { websiteTitle = it },
                                 onWebsiteUrlChange = { websiteUrl = it },
                                 onOpenSubPage = { activeSubPage = it },
                                 onSelectAction = ::selectAction,
                                 onAddAndDismiss = ::addAndDismiss,
                                 onRequestBindWidget = onRequestBindWidget,
-                                onDismiss = onDismiss
+                                onDismiss = dismissWithCleanup
                             )
                         }
                     }
@@ -355,9 +555,8 @@ private fun AddComponentModalBody(
     categories: List<AddCategoryItem>,
     categoryQuery: String,
     selectedGroup: String,
-    installedApps: List<InstalledAppInfo>,
-    shortcutSnapshot: DeviceShortcutsSnapshot?,
-    loadingShortcuts: Boolean,
+    appsScanState: AddModalScanState<List<InstalledAppInfo>>,
+    shortcutScanState: AddModalScanState<DeviceShortcutsSnapshot>,
     websiteTitle: String,
     websiteUrl: String,
     pendingCustomCardImport: com.example.globalminusone.data.customcard.PanelCustomCardImportResult?,
@@ -370,6 +569,8 @@ private fun AddComponentModalBody(
     colors: GmoColors,
     onQueryChange: (String) -> Unit,
     onSelectGroup: (String) -> Unit,
+    onRetryApps: () -> Unit,
+    onRetryShortcuts: () -> Unit,
     onWebsiteTitleChange: (String) -> Unit,
     onWebsiteUrlChange: (String) -> Unit,
     onOpenSubPage: (String) -> Unit,
@@ -379,6 +580,12 @@ private fun AddComponentModalBody(
     onDismiss: () -> Unit
 ) {
     val addUnit: (ComponentItem, String) -> Unit = { item, msg -> onAddAndDismiss(item, msg) }
+    val installedApps = (appsScanState as? AddModalScanState.Ready)?.data.orEmpty()
+    val loadingApps = appsScanState is AddModalScanState.Loading
+    val appsError = (appsScanState as? AddModalScanState.Failed)?.message
+    val shortcutSnapshot = (shortcutScanState as? AddModalScanState.Ready)?.data
+    val loadingShortcuts = shortcutScanState is AddModalScanState.Loading
+    val shortcutError = (shortcutScanState as? AddModalScanState.Failed)?.message
     when (activeSubPage) {
         "CUSTOM_CARD" -> com.example.globalminusone.ui.panel.customcard.AddComponentCustomCardSubPage(
             repository = repository,
@@ -415,10 +622,18 @@ private fun AddComponentModalBody(
             onAddAndDismiss = onAddAndDismiss,
             onDismiss = onDismiss
         )
-        "APP" -> AddComponentAppSubPage(installedApps = installedApps, onAdd = addUnit)
+        "APP" -> AddComponentAppSubPage(
+            installedApps = installedApps,
+            loadingApps = loadingApps,
+            loadError = appsError,
+            onRetryLoad = onRetryApps,
+            onAdd = addUnit
+        )
         "SHORTCUT" -> AddComponentShortcutSubPage(
             shortcutSnapshot = shortcutSnapshot,
             loadingShortcuts = loadingShortcuts,
+            scanError = shortcutError,
+            onRetryScan = onRetryShortcuts,
             onSelectAction = onSelectAction,
             onOpenShell = { onOpenSubPage("SHELL") },
             onAdd = addUnit
@@ -721,14 +936,14 @@ private fun AddComponentWebsiteSubPage(
                 .clip(RoundedCornerShape(GmoMetricsDp.CTA_RADIUS.dp))
                 .background(colors.ctaPrimaryBg)
                 .clickable {
-                    val url = websiteUrl.trim()
-                    if (url.removePrefix("https://").removePrefix("http://").isBlank()) {
-                        Toast.makeText(context, "请输入有效的网址", Toast.LENGTH_SHORT).show()
+                    val normalizedUrl = normalizeWebsiteBookmarkUrl(websiteUrl)
+                    if (normalizedUrl == null) {
+                        Toast.makeText(context, "请输入有效的 http/https 网址", Toast.LENGTH_SHORT).show()
                         return@clickable
                     }
-                    val title = if (websiteTitle.isNotBlank()) websiteTitle else "自定义网址"
+                    val title = if (websiteTitle.isNotBlank()) websiteTitle.trim() else "自定义网址"
                     onAddAndDismiss(
-                        ComponentItem(type = ComponentType.WEBSITE_LINK, title = title, intentUri = url, w = 32, h = 6),
+                        ComponentItem(type = ComponentType.WEBSITE_LINK, title = title, intentUri = normalizedUrl, w = 32, h = 6),
                         "已添加网站「$title」"
                     )
                 }

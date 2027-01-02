@@ -3,7 +3,7 @@ package com.example.globalminusone.ui.panel.layout
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -25,6 +25,7 @@ import com.example.globalminusone.data.policy.isSingleIconLauncherItem
 import com.example.globalminusone.data.policy.isSliderBarType
 import com.example.globalminusone.ui.panel.gesture.LocalPanelScrollTarget
 import com.example.globalminusone.ui.panel.gesture.PanelGestureAxis
+import com.example.globalminusone.ui.panel.gesture.buildUniqueLazyKeys
 import com.example.globalminusone.ui.panel.cards.RenderComponentItem
 import com.example.globalminusone.ui.panel.editor.cardLongPressToEdit
 import com.example.globalminusone.ui.panel.container.compactCurtainFractions
@@ -64,6 +65,7 @@ fun LinearLayoutPage(page: PageConfig, pageIndex: Int, layoutState: PanelPageLay
     LinearPageViewportObserver(page.id, componentIds, viewport, list, visit)
     val density = LocalDensity.current
     val expansion = compactCurtainFractions(page.components)
+    val componentKeys = remember(page.components) { buildUniqueLazyKeys(page.components) { it.id } }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val columns = layoutState.gridColumns.coerceIn(8, 64)
         val width = (maxWidth.value - 24f).coerceAtLeast(1f)
@@ -77,7 +79,7 @@ fun LinearLayoutPage(page: PageConfig, pageIndex: Int, layoutState: PanelPageLay
                 .cardLongPressToEdit("linear-background", !layoutState.layoutLocked, ignoreOwnedGesture = true) { repository.setEditMode(true) },
             contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(layoutState.cardSpacingDp.coerceIn(com.example.globalminusone.data.MIN_CARD_SPACING_DP, com.example.globalminusone.data.MAX_CARD_SPACING_DP).dp)) {
-            items(page.components, key = { it.id }) { item ->
+            itemsIndexed(page.components, key = { idx, _ -> componentKeys[idx] }) { _, item ->
                 val fraction = item.w.coerceIn(1, columns).toFloat() / columns
                 val expected = componentDisplayHeightDp(item, width * fraction, columns, layoutState.heightUnitDp, density.fontScale, compactExpansion = expansion)
                 Box(Modifier.fillMaxWidth(fraction).height(expected.dp)

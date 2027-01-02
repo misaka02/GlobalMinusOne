@@ -57,6 +57,7 @@ internal fun rememberAgentPanelPodLauncher(
     repository: MinusOneRepository,
     onClosePanel: () -> Unit,
     onPrepareHost: () -> Unit = {},
+    onBeforeOpenGate: ((onApproved: () -> Unit, onRejected: () -> Unit) -> Unit)? = null,
     onAfterOpenSuccess: () -> Unit = {}
 ): (String) -> Boolean {
     val context = LocalContext.current
@@ -67,6 +68,7 @@ internal fun rememberAgentPanelPodLauncher(
     val ownerToken = remember { Any() }
     val latestClosePanel by rememberUpdatedState(onClosePanel)
     val latestPrepareHost by rememberUpdatedState(onPrepareHost)
+    val latestBeforeOpenGate by rememberUpdatedState(onBeforeOpenGate)
     val latestAfterOpen by rememberUpdatedState(onAfterOpenSuccess)
     val latestActions by rememberUpdatedState(panelActions)
     val latestPalette by rememberUpdatedState(palette)
@@ -84,6 +86,7 @@ internal fun rememberAgentPanelPodLauncher(
                 target = target,
                 sessionToken = token,
                 onPrepareHost = latestPrepareHost,
+                onBeforeOpenGate = latestBeforeOpenGate,
                 onAfterOpenSuccess = latestAfterOpen,
                 onClosePanel = latestClosePanel
             )
@@ -102,6 +105,7 @@ internal fun dispatchAgentPanelPodTarget(
     target: String,
     sessionToken: Long = 0L,
     onPrepareHost: () -> Unit = {},
+    onBeforeOpenGate: ((onApproved: () -> Unit, onRejected: () -> Unit) -> Unit)? = null,
     onAfterOpenSuccess: () -> Unit = {},
     onClosePanel: () -> Unit
 ): Boolean = dispatchAgentPanelPodDetailed(
@@ -115,6 +119,7 @@ internal fun dispatchAgentPanelPodTarget(
     target = target,
     sessionToken = sessionToken,
     onPrepareHost = onPrepareHost,
+    onBeforeOpenGate = onBeforeOpenGate,
     onAfterOpenSuccess = onAfterOpenSuccess,
     onClosePanel = onClosePanel
 ).status != PodDispatchStatus.REJECTED
@@ -134,6 +139,7 @@ internal fun dispatchAgentPanelPodDetailed(
     isMainThread: () -> Boolean = { Looper.myLooper() == Looper.getMainLooper() },
     postToMain: (() -> Unit) -> Unit = ::postOnMainThread,
     onPrepareHost: () -> Unit = {},
+    onBeforeOpenGate: ((onApproved: () -> Unit, onRejected: () -> Unit) -> Unit)? = null,
     onAfterOpenSuccess: () -> Unit = {},
     onClosePanel: () -> Unit
 ): PodDispatchResult {
@@ -143,7 +149,7 @@ internal fun dispatchAgentPanelPodDetailed(
     ) ?: return PodDispatchResult(PodDispatchStatus.REJECTED, sessionToken, "invalid_or_unavailable")
         .also(onResult)
 
-    fun runSwitch(): PodDispatchResult {
+    fun performOpen(): PodDispatchResult {
         if (!isSessionActive()) {
             return PodDispatchResult(PodDispatchStatus.REJECTED, sessionToken, "session_inactive").also(onResult)
         }
@@ -155,6 +161,34 @@ internal fun dispatchAgentPanelPodDetailed(
         } else {
             PodDispatchResult(PodDispatchStatus.REJECTED, sessionToken, "open_failed").also(onResult)
         }
+    }
+
+    fun runSwitch(): PodDispatchResult {
+        if (!isSessionActive()) {
+            return PodDispatchResult(PodDispatchStatus.REJECTED, sessionToken, "session_inactive").also(onResult)
+        }
+        val gate = onBeforeOpenGate ?: return performOpen()
+        var immediateResult: PodDispatchResult? = null
+        var settled = false
+        gate(
+            {
+                if (!settled) {
+                    settled = true
+                    immediateResult = performOpen()
+                }
+            },
+            {
+                if (!settled) {
+                    settled = true
+                    immediateResult = PodDispatchResult(
+                        PodDispatchStatus.REJECTED,
+                        sessionToken,
+                        "host_close_blocked"
+                    ).also(onResult)
+                }
+            }
+        )
+        return immediateResult ?: PodDispatchResult(PodDispatchStatus.QUEUED, sessionToken)
     }
 
     return if (isMainThread()) {

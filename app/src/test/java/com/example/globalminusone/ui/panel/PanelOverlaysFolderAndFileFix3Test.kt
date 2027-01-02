@@ -442,15 +442,19 @@ class PanelOverlaysFolderAndFileFix3Test {
         assertTrue(session.showEditExitConfirmation)
         assertTrue(session.afterEditExit != null)
 
-        // Storage failure while saving edit exit: must return false AND clear pending afterEditExit.
+        // Storage failure while saving edit exit: must return false and preserve pending afterEditExit for retry.
         rejectCommits = true
         assertFalse(session.finishEditing(repo, save = true))
         assertTrue(repo.state.value.editMode)
         assertFalse(repo.state.value.advancedConfig.layoutLocked)
-        assertNull(session.afterEditExit)
+        assertTrue(session.afterEditExit != null)
         assertTrue(lockCallbacks.isEmpty())
 
-        // Once storage recovers, a normal edit exit must NOT unexpectedly trigger the old layout lock.
+        // Explicitly choosing "Continue editing" clears pending afterEditExit so a later normal edit exit does not lock.
+        session.cancelEditExitConfirmation()
+        assertNull(session.afterEditExit)
+
+        // Once storage recovers, a normal edit exit must NOT unexpectedly trigger the cancelled layout lock.
         rejectCommits = false
         assertTrue(session.finishEditing(repo, save = true))
         assertFalse(repo.state.value.editMode)

@@ -81,6 +81,7 @@ import com.example.globalminusone.ui.shared.GmoHairlineDivider
 @NonRestartableComposable @Composable
 internal fun EditDraftBlockingScreen(repository: MinusOneRepository, onReturnToPanel: () -> Unit) {
     BackHandler(onBack = onReturnToPanel)
+    val context = LocalContext.current
     val colors = GmoTheme.colors
     Box(
         Modifier.fillMaxSize().background(colors.sheetBg).safeDrawingPadding().padding(24.dp),
@@ -93,12 +94,20 @@ internal fun EditDraftBlockingScreen(repository: MinusOneRepository, onReturnToP
             Text("先结束面板编辑", style = MaterialTheme.typography.titleLarge, color = colors.textPrimary)
             Text("设置会立即保存。请先保存或放弃当前面板草稿，再修改设置。", color = colors.textSecondary)
             Button(
-                onClick = { repository.finishPanelEdit(save = true) },
+                onClick = {
+                    if (!repository.finishPanelEdit(save = true)) {
+                        android.widget.Toast.makeText(context, "保存面板草稿失败，请重试或选择放弃草稿", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                },
                 shape = RoundedCornerShape(GmoMetricsDp.CTA_RADIUS.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = colors.ctaPrimaryBg, contentColor = colors.ctaPrimaryFg)
             ) { Text("保存草稿并进入设置") }
             Button(
-                onClick = { repository.finishPanelEdit(save = false) },
+                onClick = {
+                    if (!repository.finishPanelEdit(save = false)) {
+                        android.widget.Toast.makeText(context, "放弃面板草稿失败，请重试", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                },
                 shape = RoundedCornerShape(GmoMetricsDp.CTA_RADIUS.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = colors.surfaceControl, contentColor = colors.textPrimary)
             ) { Text("放弃草稿并进入设置") }
@@ -136,7 +145,9 @@ internal fun WorkspaceTopHeader(activeTab: MainWorkspaceTab, onOpenSearch: () ->
     }
 }
 
-internal fun shouldShowBottomBarSearchButton(topHeaderHasSearch: Boolean): Boolean = !topHeaderHasSearch
+internal fun shouldShowBottomBarSearchButton(
+    @Suppress("UNUSED_PARAMETER") topHeaderHasSearch: Boolean = true
+): Boolean = true
 
 @NonRestartableComposable @Composable
 internal fun WorkspaceBottomNavBar(

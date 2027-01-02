@@ -14,6 +14,8 @@ internal class FileManagementAnalyzerState {
         private set
     val statistics = mutableStateOf<FileScanResult?>(null)
     val duplicateGroups = mutableStateOf<List<DuplicateFileGroup>?>(null)
+    val duplicateTruncated = mutableStateOf(false)
+    val duplicateTruncationReasons = mutableStateOf<List<String>>(emptyList())
     val results = mutableStateOf<FileSearchResult?>(null)
     val query = mutableStateOf("")
     val category = mutableStateOf(FileCategory.ALL)
@@ -62,9 +64,17 @@ internal class FileManagementAnalyzerState {
         invalidate()
     }
 
+    fun publishDuplicateScan(scan: com.example.globalminusone.system.file.DuplicateScanResult?) {
+        duplicateGroups.value = scan?.groups
+        duplicateTruncated.value = scan?.truncated == true
+        duplicateTruncationReasons.value = scan?.truncationReasons.orEmpty()
+    }
+
     fun invalidate() {
         statistics.value = null
         duplicateGroups.value = null
+        duplicateTruncated.value = false
+        duplicateTruncationReasons.value = emptyList()
         results.value = null
         selected.value = emptySet()
         selecting.value = false

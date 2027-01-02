@@ -1,6 +1,8 @@
 package com.example.globalminusone.service.overlay
 
 import android.content.Context
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.storage.AppPrefs
 
 internal data class ScenarioDimensionOwnership(
@@ -100,10 +102,13 @@ internal class ScenarioAdjustmentTracker(
         private set
     var lastRestoreFailed: Boolean = false
         private set
+    var lastPersistenceSyncFailed: Boolean = false
+        private set
 
     private var ownedVolume: ScenarioDimensionOwnership? = null
     private var ownedBrightness: ScenarioDimensionOwnership? = null
     private var hasAdoptedOwnership: Boolean = false
+    private var pendingPersistenceClear: Boolean = false
 
     fun hasPendingPersistedRestore(): Boolean = persistence?.load() != null
 
@@ -116,28 +121,41 @@ internal class ScenarioAdjustmentTracker(
         readBrightness: () -> Int?,
         writeBrightness: (Int) -> Boolean
     ) {
-        val volOutcome = applyDimension(
-            target = volumeTarget,
-            owned = ownedVolume,
-            read = readVolume,
-            write = writeVolume
-        ) { provisionalVol ->
-            persistence?.saveSync(ScenarioPendingRestore(provisionalVol, ownedBrightness)) ?: true
+        var wroteProvisional = false
+        var volRestoreFailed = false
+        var briRestoreFailed = false
+        try {
+            val volOutcome = applyDimension(
+                target = volumeTarget,
+                owned = ownedVolume,
+                read = readVolume,
+                write = writeVolume
+            ) { provisionalVol ->
+                val saved = persistence?.saveSync(ScenarioPendingRestore(provisionalVol, ownedBrightness)) ?: true
+                if (saved && persistence != null) wroteProvisional = true
+                saved
+            }
+            ownedVolume = volOutcome.first
+            volRestoreFailed = volOutcome.second
+            val briOutcome = applyDimension(
+                target = brightnessTarget,
+                owned = ownedBrightness,
+                read = readBrightness,
+                write = writeBrightness
+            ) { provisionalBri ->
+                val saved = persistence?.saveSync(ScenarioPendingRestore(ownedVolume, provisionalBri)) ?: true
+                if (saved && persistence != null) wroteProvisional = true
+                saved
+            }
+            ownedBrightness = briOutcome.first
+            briRestoreFailed = briOutcome.second
+        } finally {
+            val ownsAny = ownedVolume != null || ownedBrightness != null
+            if (ownsAny) hasAdoptedOwnership = true
+            lastRestoreFailed = volRestoreFailed || briRestoreFailed
+            activePackage = if (ownsAny) pkg else null
+            syncPersistence(forceClearIfEmpty = wroteProvisional)
         }
-        ownedVolume = volOutcome.first
-        val briOutcome = applyDimension(
-            target = brightnessTarget,
-            owned = ownedBrightness,
-            read = readBrightness,
-            write = writeBrightness
-        ) { provisionalBri ->
-            persistence?.saveSync(ScenarioPendingRestore(ownedVolume, provisionalBri)) ?: true
-        }
-        ownedBrightness = briOutcome.first
-        if (ownedVolume != null || ownedBrightness != null) hasAdoptedOwnership = true
-        lastRestoreFailed = volOutcome.second || briOutcome.second
-        activePackage = if (ownedVolume != null || ownedBrightness != null) pkg else null
-        syncPersistence()
     }
 
     private fun applyDimension(
@@ -189,8 +207,9 @@ internal class ScenarioAdjustmentTracker(
         readVolume: (() -> Int?)? = null,
         readBrightness: (() -> Int?)? = null
     ): Boolean {
-        if (ownedVolume == null && ownedBrightness == null && !hasAdoptedOwnership) {
+        if (ownedVolume == null && ownedBrightness == null && !hasAdoptedOwnership && !pendingPersistenceClear) {
             lastRestoreFailed = false
+            lastPersistenceSyncFailed = false
             activePackage = null
             return true
         }
@@ -200,8 +219,8 @@ internal class ScenarioAdjustmentTracker(
         ownedBrightness = briOutcome.first
         lastRestoreFailed = volOutcome.second || briOutcome.second
         if (ownedVolume == null && ownedBrightness == null) activePackage = null
-        syncPersistence()
-        return !lastRestoreFailed
+        val persisted = syncPersistence()
+        return !lastRestoreFailed && persisted
     }
 
     fun recoverPendingOnStartup(
@@ -233,12 +252,43 @@ internal class ScenarioAdjustmentTracker(
         return if (write(owned.baseline)) null to false else owned to true
     }
 
-    private fun syncPersistence() {
-        val store = persistence ?: return
-        if (ownedVolume == null && ownedBrightness == null) {
-            if (hasAdoptedOwnership) store.clearSync()
+    private fun syncPersistence(forceClearIfEmpty: Boolean = false): Boolean {
+        val store = persistence ?: run {
+            pendingPersistenceClear = false
+            lastPersistenceSyncFailed = false
+            return true
+        }
+        return if (ownedVolume == null && ownedBrightness == null) {
+            if (hasAdoptedOwnership || pendingPersistenceClear || forceClearIfEmpty) {
+                val cleared = store.clearSync()
+                pendingPersistenceClear = !cleared
+                lastPersistenceSyncFailed = !cleared
+                if (cleared) {
+                    hasAdoptedOwnership = false
+                } else {
+                    AppRuntimeLogStore.warn(
+                        RuntimeLogCategory.SCENARIO,
+                        "SCENARIO_PERSIST_SYNC_FAIL",
+                        "action=clearSync"
+                    )
+                }
+                cleared
+            } else {
+                lastPersistenceSyncFailed = false
+                true
+            }
         } else {
-            store.saveSync(ScenarioPendingRestore(ownedVolume, ownedBrightness))
+            val saved = store.saveSync(ScenarioPendingRestore(ownedVolume, ownedBrightness))
+            pendingPersistenceClear = false
+            lastPersistenceSyncFailed = !saved
+            if (!saved) {
+                AppRuntimeLogStore.warn(
+                    RuntimeLogCategory.SCENARIO,
+                    "SCENARIO_PERSIST_SYNC_FAIL",
+                    "action=saveSync"
+                )
+            }
+            saved
         }
     }
 }

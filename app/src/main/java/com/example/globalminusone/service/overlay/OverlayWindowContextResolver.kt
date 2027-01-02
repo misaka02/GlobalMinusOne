@@ -19,7 +19,10 @@ import com.example.globalminusone.data.OverlayWindowLayer
 import com.example.globalminusone.data.TriggerWay
 import com.example.globalminusone.data.policy.ScreenFormFactorPolicy
 import com.example.globalminusone.data.policy.TriggerModeProfilePolicy
+import com.example.globalminusone.data.policy.TriggerSpotConfig
 import com.example.globalminusone.data.policy.TriggerSpotType
+import com.example.globalminusone.data.policy.edgeSpotSlotKey
+import com.example.globalminusone.data.policy.expandEdgeSpotPositions
 import com.example.globalminusone.data.policy.resolveEffectiveTriggerSpots
 import com.example.globalminusone.service.GlobalAccessibilityService
 
@@ -211,11 +214,35 @@ internal fun isSystemAdvancedProtectionEnabled(context: Context): Boolean {
     }.getOrDefault(false)
 }
 
+internal fun resolveActiveTriggerSlotWindowTypes(
+    enabledSpots: List<TriggerSpotConfig>,
+    edgeSlotTypes: Map<String, Int?>,
+    ballSlotTypes: Map<String, Int?>
+): List<Int?> {
+    if (enabledSpots.isEmpty()) return emptyList()
+    val resolved = ArrayList<Int?>(enabledSpots.size)
+    enabledSpots.forEach { spot ->
+        when (spot.spotType) {
+            TriggerSpotType.EDGE_BAR -> {
+                val edges = expandEdgeSpotPositions(spot)
+                edges.forEach { edge ->
+                    val slotKey = edgeSpotSlotKey(spot.id, edge)
+                    val type = edgeSlotTypes[slotKey]
+                        ?: if (edges.size == 1) edgeSlotTypes[spot.id] else null
+                    resolved.add(type)
+                }
+            }
+            TriggerSpotType.FLOATING_BALL -> resolved.add(ballSlotTypes[spot.id])
+        }
+    }
+    return resolved
+}
+
 internal fun collectMultiSpotOverlayLayerStatus(
     state: GlobalMinusOneState,
     panelHost: PanelWindowHost<*, *>,
-    edgeSlots: Collection<AndroidManagedOverlaySlot<EdgeTriggerView>>,
-    ballSlots: Collection<AndroidManagedOverlaySlot<SuspensionBallView>>,
+    edgeSlots: Map<String, AndroidManagedOverlaySlot<EdgeTriggerView>>,
+    ballSlots: Map<String, AndroidManagedOverlaySlot<SuspensionBallView>>,
     advancedProtectionActive: Boolean = false
 ): OverlayLayerStatus {
     val accConnected = GlobalAccessibilityService.connectedState.value && GlobalAccessibilityService.instance != null
@@ -223,15 +250,13 @@ internal fun collectMultiSpotOverlayLayerStatus(
         emptyList()
     } else {
         val enabledSpots = resolveEffectiveTriggerSpots(state).filter { it.enabled }
-        val expectedEdgeCount = enabledSpots.count { it.spotType == TriggerSpotType.EDGE_BAR }
-        val expectedBallCount = enabledSpots.count { it.spotType == TriggerSpotType.FLOATING_BALL }
-        val edgeTypes = List(expectedEdgeCount) { idx -> edgeSlots.elementAtOrNull(idx)?.registeredType }
-        val ballTypes = List(expectedBallCount) { idx -> ballSlots.elementAtOrNull(idx)?.registeredType }
-        edgeTypes + ballTypes
+        val edgeTypesByKey = edgeSlots.mapValues { it.value.registeredType }
+        val ballTypesById = ballSlots.mapValues { it.value.registeredType }
+        resolveActiveTriggerSlotWindowTypes(enabledSpots, edgeTypesByKey, ballTypesById)
     }
     val lastError = panelHost.lastAccessibilityError
-        ?: edgeSlots.firstNotNullOfOrNull { it.lastAccessibilityError }
-        ?: ballSlots.firstNotNullOfOrNull { it.lastAccessibilityError }
+        ?: edgeSlots.values.firstNotNullOfOrNull { it.lastAccessibilityError }
+        ?: ballSlots.values.firstNotNullOfOrNull { it.lastAccessibilityError }
     return buildOverlayLayerStatus(
         requestedAccessibilityLayer = state.advancedConfig.highestOverlayLevel,
         accessibilityConnected = accConnected,

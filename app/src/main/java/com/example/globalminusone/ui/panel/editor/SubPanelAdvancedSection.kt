@@ -21,6 +21,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -50,19 +51,20 @@ import com.example.globalminusone.ui.shared.gmoDragPeekChromeFade
 internal fun SubPanelStartupAndThemeOverrideSection(
     subPanel: SubPanelConfig,
     ownedPages: List<Pair<Int, PageConfig>>,
-    repository: MinusOneRepository
+    repository: MinusOneRepository,
+    mutateSubPanel: (String, (SubPanelConfig) -> SubPanelConfig) -> Boolean = { _, fn -> repository.updateSubPanel(subPanel.id, fn) }
 ) {
     val colors = GmoTheme.colors
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         GmoSectionCaption(title = "独立主题与启动页")
         GmoSectionCard(colors = colors) {
-            SubPanelFullThemeToggleRow(subPanel, repository, colors)
+            SubPanelFullThemeToggleRow(subPanel, repository, colors, mutateSubPanel)
             if (subPanel.landscapeGeometryOverride != null) {
                 GmoHairlineDivider(colors = colors)
-                SubPanelLandscapeResetRow(subPanel.id, repository, colors)
+                SubPanelLandscapeResetRow(subPanel.id, colors, mutateSubPanel)
             }
             GmoHairlineDivider(colors = colors)
-            SubPanelOpenPageModeSelector(subPanel, ownedPages, repository, colors)
+            SubPanelOpenPageModeSelector(subPanel, ownedPages, colors, mutateSubPanel)
         }
     }
 }
@@ -71,8 +73,10 @@ internal fun SubPanelStartupAndThemeOverrideSection(
 private fun SubPanelFullThemeToggleRow(
     subPanel: SubPanelConfig,
     repository: MinusOneRepository,
-    colors: GmoColors
+    colors: GmoColors,
+    mutateSubPanel: (String, (SubPanelConfig) -> SubPanelConfig) -> Boolean
 ) {
+    val context = LocalContext.current
     val active = subPanel.themeOverride != null && !subPanel.inheritAppearance
     var confirmDisableTheme by remember(subPanel.id) { mutableStateOf(false) }
     val subtitle = if (subPanel.themeOverride != null) {
@@ -92,8 +96,15 @@ private fun SubPanelFullThemeToggleRow(
         GmoCompactSwitch(
             checked = active,
             onCheckedChange = { enable ->
-                if (enable) repository.updateSubPanelTheme(subPanel.id) { it }
-                else confirmDisableTheme = true
+                if (enable) {
+                    reportSubPanelWriteFailure(
+                        context,
+                        repository.updateSubPanelTheme(subPanel.id) { it },
+                        "开启独立外观主题"
+                    )
+                } else {
+                    confirmDisableTheme = true
+                }
             },
             onShowHint = LocalInspectorHintHandler.current,
             colors = colors
@@ -107,7 +118,7 @@ private fun SubPanelFullThemeToggleRow(
                 confirmLabel = "确认关闭",
                 destructive = true,
                 onConfirm = {
-                    repository.updateSubPanel(subPanel.id) { it.copy(inheritAppearance = true, themeOverride = null) }
+                    mutateSubPanel("关闭独立外观主题") { it.copy(inheritAppearance = true, themeOverride = null) }
                 }
             ),
             onDismiss = { confirmDisableTheme = false }
@@ -118,8 +129,8 @@ private fun SubPanelFullThemeToggleRow(
 @Composable
 private fun SubPanelLandscapeResetRow(
     subPanelId: String,
-    repository: MinusOneRepository,
-    colors: GmoColors
+    colors: GmoColors,
+    mutateSubPanel: (String, (SubPanelConfig) -> SubPanelConfig) -> Boolean
 ) {
     var confirmReset by remember(subPanelId) { mutableStateOf(false) }
     Row(
@@ -146,7 +157,7 @@ private fun SubPanelLandscapeResetRow(
                 confirmLabel = "确认重置",
                 destructive = true,
                 onConfirm = {
-                    repository.updateSubPanel(subPanelId) { it.copy(landscapeGeometryOverride = null) }
+                    mutateSubPanel("重置横屏尺寸") { it.copy(landscapeGeometryOverride = null) }
                 }
             ),
             onDismiss = { confirmReset = false }
@@ -159,8 +170,8 @@ private fun SubPanelLandscapeResetRow(
 private fun SubPanelOpenPageModeSelector(
     subPanel: SubPanelConfig,
     ownedPages: List<Pair<Int, PageConfig>>,
-    repository: MinusOneRepository,
-    colors: GmoColors
+    colors: GmoColors,
+    mutateSubPanel: (String, (SubPanelConfig) -> SubPanelConfig) -> Boolean
 ) {
     val options = remember {
         listOf(
@@ -174,7 +185,7 @@ private fun SubPanelOpenPageModeSelector(
             options = options,
             selected = subPanel.openPageMode,
             onSelect = { mode ->
-                repository.updateSubPanel(subPanel.id) { cur ->
+                mutateSubPanel("保存启动页策略") { cur ->
                     val fallback = ownedPages.firstOrNull()?.second?.id.orEmpty()
                     cur.copy(openPageMode = mode, lockedOpenPageId = cur.lockedOpenPageId.ifBlank { fallback })
                 }
@@ -183,7 +194,7 @@ private fun SubPanelOpenPageModeSelector(
             colors = colors
         )
         if (subPanel.openPageMode == PanelOpenPageMode.LOCKED_PAGE && ownedPages.isNotEmpty()) {
-            SubPanelLockedPageChipsRow(subPanel, ownedPages, repository, colors)
+            SubPanelLockedPageChipsRow(subPanel, ownedPages, colors, mutateSubPanel)
         }
     }
 }
@@ -193,8 +204,8 @@ private fun SubPanelOpenPageModeSelector(
 private fun SubPanelLockedPageChipsRow(
     subPanel: SubPanelConfig,
     ownedPages: List<Pair<Int, PageConfig>>,
-    repository: MinusOneRepository,
-    colors: GmoColors
+    colors: GmoColors,
+    mutateSubPanel: (String, (SubPanelConfig) -> SubPanelConfig) -> Boolean
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().gmoDragPeekChromeFade(),
@@ -207,7 +218,7 @@ private fun SubPanelLockedPageChipsRow(
                 chosen = chosen,
                 colors = colors,
                 modifier = Modifier.weight(1f),
-                onClick = { repository.updateSubPanel(subPanel.id) { it.copy(lockedOpenPageId = page.id) } }
+                onClick = { mutateSubPanel("保存固定启动页") { it.copy(lockedOpenPageId = page.id) } }
             )
         }
     }

@@ -10,6 +10,7 @@ import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.Locale
+import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipInputStream
 import java.util.zip.ZipOutputStream
@@ -79,28 +80,40 @@ internal object CustomCardFileOps {
         return if (candidate.canonicalPath.startsWith(rootPath)) candidate else null
     }
 
+    private val writeLocks = Array(32) { Any() }
+
+    private fun writeLockFor(target: File): Any {
+        val key = runCatchingCancellable { target.canonicalFile.path }.getOrDefault(target.absolutePath)
+        return writeLocks[(key.hashCode() and 0x7fffffff) % writeLocks.size]
+    }
+
     fun atomicWriteText(target: File, text: String) {
         atomicWriteBytes(target, text.toByteArray(Charsets.UTF_8))
     }
 
     fun atomicWriteBytes(target: File, bytes: ByteArray) {
-        target.parentFile?.mkdirs()
-        val tmp = File(target.parentFile, "${target.name}.tmp")
-        var committed = false
-        try {
-            FileOutputStream(tmp).use { fos ->
-                fos.write(bytes)
-                fos.flush()
-                fos.fd.sync()
+        synchronized(writeLockFor(target)) {
+            val parent = target.parentFile
+            if (parent != null && !parent.isDirectory) {
+                check(parent.mkdirs() || parent.isDirectory) { "无法创建目标父目录：${parent.path}" }
             }
+            val tmp = File(parent, ".${target.name}.${UUID.randomUUID()}.tmp")
+            var committed = false
             try {
-                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
-            } catch (_: AtomicMoveNotSupportedException) {
-                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                FileOutputStream(tmp).use { fos ->
+                    fos.write(bytes)
+                    fos.flush()
+                    fos.fd.sync()
+                }
+                try {
+                    Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+                } catch (_: AtomicMoveNotSupportedException) {
+                    Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+                committed = true
+            } finally {
+                if (!committed) runCatchingCancellable { tmp.delete() }
             }
-            committed = true
-        } finally {
-            if (!committed) runCatchingCancellable { tmp.delete() }
         }
     }
 

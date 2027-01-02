@@ -14,7 +14,6 @@ import com.example.globalminusone.ui.panel.editor.computeSuspensionBallPreviewPl
 import com.example.globalminusone.ui.panel.editor.computeTriggerHandlePillOffset
 import com.example.globalminusone.ui.panel.editor.computeTriggerStripPlacement
 import com.example.globalminusone.ui.panel.editor.computeTriggerZonePreviewGeometry
-import com.example.globalminusone.ui.panel.editor.draggedTriggerHeightPercent
 import com.example.globalminusone.ui.panel.editor.draggedTriggerOffsetPercent
 import com.example.globalminusone.ui.panel.editor.resolveTriggerHudWarningColor
 import com.example.globalminusone.ui.panel.layout.MAX_FREE_GRID_DOT_POINTS
@@ -163,8 +162,6 @@ class Step83ImageCanvasLayoutUiHardeningTest {
         assertTrue(geom.xPx.isFinite() && geom.yPx.isFinite() && geom.widthPx.isFinite() && geom.heightPx.isFinite())
         assertEquals(50, draggedTriggerOffsetPercent(50, Float.NaN, 400f))
         assertEquals(50, draggedTriggerOffsetPercent(50, 20f, Float.NaN))
-        assertEquals(30, draggedTriggerHeightPercent(30, Float.NaN, 800f))
-        assertEquals(30, draggedTriggerHeightPercent(30, 20f, Float.POSITIVE_INFINITY))
 
         // Warning color must meet WCAG AA >= 4.5:1 on both dark (#1E222B) and light (#FFFFFF) HUDs.
         val darkWarnArgb = resolveTriggerHudWarningColor(isDark = true).toArgb().toLong() and 0xFFFFFFFFL

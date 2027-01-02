@@ -105,8 +105,15 @@ internal object AiUsageStatsStore {
             _snapshot.value = next
             loaded = true
             runCatchingCancellable {
-                AppPrefs.open(context, AppPrefs.AI_USAGE_STATS)
-                    .edit().putString(KEY_LEDGER, json.encodeToString(next)).apply()
+                val ok = AppPrefs.open(context, AppPrefs.AI_USAGE_STATS)
+                    .edit().putString(KEY_LEDGER, json.encodeToString(next)).commit()
+                if (!ok) {
+                    AppRuntimeLogStore.warn(
+                        RuntimeLogCategory.AI_AGENT,
+                        "AI_USAGE_COMMIT_FAIL",
+                        "AI 用量账本同步写盘失败"
+                    )
+                }
             }.onFailure { err ->
                 AppRuntimeLogStore.warn(
                     RuntimeLogCategory.AI_AGENT,
@@ -124,8 +131,15 @@ internal object AiUsageStatsStore {
             _snapshot.value = AiUsageLedgerSnapshot(todayKey = dayKey, monthKey = monthKey)
             loaded = true
             runCatchingCancellable {
-                AppPrefs.open(context, AppPrefs.AI_USAGE_STATS)
-                    .edit().remove(KEY_LEDGER).apply()
+                val ok = AppPrefs.open(context, AppPrefs.AI_USAGE_STATS)
+                    .edit().remove(KEY_LEDGER).commit()
+                if (!ok) {
+                    AppRuntimeLogStore.warn(
+                        RuntimeLogCategory.AI_AGENT,
+                        "AI_USAGE_CLEAR_COMMIT_FAIL",
+                        "清空 AI 用量账本同步写盘失败"
+                    )
+                }
             }.onFailure { err ->
                 AppRuntimeLogStore.warn(
                     RuntimeLogCategory.AI_AGENT,

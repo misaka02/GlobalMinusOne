@@ -1,27 +1,33 @@
 package com.example.globalminusone.ui.panel.agent
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.LaunchedEffect
@@ -40,15 +46,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.ScreenAssistantConfig
 import com.example.globalminusone.ui.panel.PanelConfirmDialog
+import com.example.globalminusone.ui.shared.GmoButtonTone
 import com.example.globalminusone.ui.shared.GmoConfirmSpec
+import com.example.globalminusone.ui.shared.GmoTextButton
+import com.example.globalminusone.ui.shared.GmoTonalButton
 import com.example.globalminusone.data.agent.AgentPrivacySettings
 import com.example.globalminusone.data.agent.AgentSessionSummary
 import com.example.globalminusone.data.agent.filterAndGroupAgentSessions
 import com.example.globalminusone.data.ai.AiModelPoolPolicy
 import com.example.globalminusone.data.ai.AiUsageSlot
 import com.example.globalminusone.data.ai.ResolvedAiTarget
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.system.agent.SelfAgentOrchestrator
 import com.example.globalminusone.system.ai.AiModelPoolStore
@@ -67,6 +79,42 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+internal data class AgentModelSwitchOutcome(
+    val succeeded: Boolean,
+    val startedNewSession: Boolean = false,
+    val errorMessage: String? = null
+)
+
+/**
+ * Atomically persists an active agent model selection before optionally opening a new chat.
+ * Persistence failures never clear or fork the user's current conversation.
+ */
+internal suspend fun executeActiveAgentModelSwitch(
+    startNewSession: Boolean,
+    selectModel: suspend () -> Boolean,
+    onStartNewSession: () -> Unit
+): AgentModelSwitchOutcome = runCatchingCancellable {
+    val saved = selectModel()
+    if (!saved) {
+        AgentModelSwitchOutcome(
+            succeeded = false,
+            startedNewSession = false,
+            errorMessage = "切换模型失败：未能保存配置，请重试"
+        )
+    } else {
+        if (startNewSession) onStartNewSession()
+        AgentModelSwitchOutcome(succeeded = true, startedNewSession = startNewSession)
+    }
+}.getOrElse { err ->
+    val detail = err.message.orEmpty().ifBlank { err.javaClass.simpleName }
+    AppRuntimeLogStore.warn(RuntimeLogCategory.AI_AGENT, "AGENT_MODEL_SWITCH_FAIL", detail.take(120))
+    AgentModelSwitchOutcome(
+        succeeded = false,
+        startedNewSession = false,
+        errorMessage = "切换模型失败：$detail"
+    )
+}
+
 internal fun shouldPromptCrossProviderSwitch(
     active: ResolvedAiTarget?,
     next: ResolvedAiTarget,
@@ -83,75 +131,176 @@ internal fun ActiveModelSelectorPill(
     val appContext = context.applicationContext
     val scope = rememberCoroutineScope()
     val pool by AiModelPoolStore.config.collectAsState()
-    LaunchedEffect(context, saConfig) { withContext(Dispatchers.IO) { AiModelPoolStore.ensureLoaded(context, saConfig) } }
+    LaunchedEffect(context, saConfig) {
+        runCatchingCancellable {
+            withContext(Dispatchers.IO) { AiModelPoolStore.ensureLoaded(context, saConfig) }
+        }.onFailure { err ->
+            AppRuntimeLogStore.warn(RuntimeLogCategory.AI_AGENT, "AGENT_MODEL_LOAD_FAIL", err.message.orEmpty().take(120))
+        }
+    }
     val active = remember(pool) { AiModelPoolPolicy.resolveActiveTarget(pool, AiUsageSlot.AGENT) }
     val allChoices = remember(pool) { AiModelPoolPolicy.buildFlatModelChoices(pool, AiUsageSlot.AGENT) }
     var pickerOpen by remember { mutableStateOf(false) }
     var pendingProviderSwitch by remember { mutableStateOf<ResolvedAiTarget?>(null) }
+    var switching by remember { mutableStateOf(false) }
 
-    ModelSelectorPillChip(active = active, onClick = { pickerOpen = true }, modifier = modifier)
+    ModelSelectorPillChip(
+        active = active,
+        enabled = !switching,
+        onClick = { if (!switching) pickerOpen = true },
+        modifier = modifier
+    )
     when {
         pendingProviderSwitch != null -> CrossProviderSwitchConfirmDialog(
             target = pendingProviderSwitch,
-            onDismiss = { pendingProviderSwitch = null }
+            busy = switching,
+            onDismiss = { if (!switching) pendingProviderSwitch = null }
         ) { next, newChat ->
-            pendingProviderSwitch = null
-            scope.launch {
-                withContext(Dispatchers.IO) {
-                    AiModelPoolStore.selectActiveModel(appContext, AiUsageSlot.AGENT, next.profile.id, next.model)
+            if (!switching) {
+                switching = true
+                launchActiveModelSwitch(scope, context, appContext, next, newChat, { pendingProviderSwitch = null }) {
+                    switching = false
                 }
-                if (newChat) SelfAgentOrchestrator.startNewSession(appContext)
             }
         }
         pickerOpen -> SearchableAiModelPickerModal(
             slot = AiUsageSlot.AGENT,
             choices = allChoices,
             active = active,
-            onDismiss = { pickerOpen = false },
-            onManage = onOpenModelPool,
-            onSelect = { t ->
-                pickerOpen = false
-                scope.launch {
-                    SelfAgentOrchestrator.ensureSessionsLoaded(appContext)
-                    val hasMessages = SelfAgentOrchestrator.messages.value.isNotEmpty()
-                    if (shouldPromptCrossProviderSwitch(active, t, hasMessages)) {
-                        pendingProviderSwitch = t
-                    } else {
-                        withContext(Dispatchers.IO) {
-                            AiModelPoolStore.selectActiveModel(appContext, AiUsageSlot.AGENT, t.profile.id, t.model)
-                        }
-                    }
+            busy = switching,
+            dismissOnSelect = false,
+            onDismiss = { if (!switching) pickerOpen = false },
+            onManage = { if (!switching) onOpenModelPool() },
+            onSelect = { target ->
+                if (!switching) {
+                    switching = true
+                    launchModelPickerSelection(
+                        scope = scope,
+                        context = context,
+                        appContext = appContext,
+                        active = active,
+                        target = target,
+                        onRequireCrossProviderConfirm = {
+                            switching = false
+                            pickerOpen = false
+                            pendingProviderSwitch = target
+                        },
+                        onSwitched = { pickerOpen = false },
+                        onFinished = { switching = false }
+                    )
                 }
             },
             dialogHost = { title, subtitle, onDialogDismiss, onDialogManage, body ->
-                if (com.example.globalminusone.ui.panel.LocalPanelModalHostOrNull.current != null) {
-                    com.example.globalminusone.ui.panel.PanelAlertDialog(
-                        onDismissRequest = onDialogDismiss,
-                        title = { Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
-                        text = body,
-                        confirmButton = {
-                            TextButton(onClick = { onDialogDismiss(); onDialogManage() }) { Text("管理模型池") }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = onDialogDismiss) { Text("取消") }
-                        },
-                        allowScrollableChrome = false
-                    )
-                } else {
-                    WorkspaceDialogFrame(
-                        title = title,
-                        subtitle = subtitle,
-                        onDismiss = onDialogDismiss,
-                        confirmButton = {
-                            FilledTonalButton(onClick = { onDialogDismiss(); onDialogManage() }) { Text("管理模型池") }
-                        },
-                        dismissButton = {
-                            TextButton(onClick = onDialogDismiss) { Text("取消") }
-                        }
-                    ) { body() }
-                }
+                ActiveModelPickerDialogHost(title, subtitle, switching, onDialogDismiss, onDialogManage, body)
             }
         )
+    }
+}
+
+private fun launchActiveModelSwitch(
+    scope: kotlinx.coroutines.CoroutineScope,
+    context: android.content.Context,
+    appContext: android.content.Context,
+    target: ResolvedAiTarget,
+    startNewSession: Boolean,
+    onSwitched: () -> Unit,
+    onFinished: () -> Unit
+) {
+    scope.launch {
+        try {
+            val outcome = executeActiveAgentModelSwitch(
+                startNewSession = startNewSession,
+                selectModel = {
+                    withContext(Dispatchers.IO) {
+                        AiModelPoolStore.selectActiveModel(appContext, AiUsageSlot.AGENT, target.profile.id, target.model)
+                    }
+                },
+                onStartNewSession = { SelfAgentOrchestrator.startNewSession(appContext) }
+            )
+            if (outcome.succeeded) {
+                onSwitched()
+            } else {
+                Toast.makeText(
+                    context,
+                    outcome.errorMessage ?: "切换模型失败：未能保存配置，请重试",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        } finally {
+            onFinished()
+        }
+    }
+}
+
+private fun launchModelPickerSelection(
+    scope: kotlinx.coroutines.CoroutineScope,
+    context: android.content.Context,
+    appContext: android.content.Context,
+    active: ResolvedAiTarget?,
+    target: ResolvedAiTarget,
+    onRequireCrossProviderConfirm: () -> Unit,
+    onSwitched: () -> Unit,
+    onFinished: () -> Unit
+) {
+    scope.launch {
+        val promptCross = runCatchingCancellable {
+            SelfAgentOrchestrator.ensureSessionsLoaded(appContext)
+            shouldPromptCrossProviderSwitch(active, target, SelfAgentOrchestrator.messages.value.isNotEmpty())
+        }.getOrElse { err ->
+            AppRuntimeLogStore.warn(RuntimeLogCategory.AI_AGENT, "AGENT_SESSION_CHECK_FAIL", err.message.orEmpty().take(120))
+            false
+        }
+        if (promptCross) {
+            onRequireCrossProviderConfirm()
+        } else {
+            launchActiveModelSwitch(scope, context, appContext, target, false, onSwitched, onFinished)
+        }
+    }
+}
+
+@Composable
+private fun ActiveModelPickerDialogHost(
+    title: String,
+    subtitle: String,
+    switching: Boolean,
+    onDialogDismiss: () -> Unit,
+    onDialogManage: () -> Unit,
+    body: @Composable () -> Unit
+) {
+    if (com.example.globalminusone.ui.panel.LocalPanelModalHostOrNull.current != null) {
+        com.example.globalminusone.ui.panel.PanelAlertDialog(
+            onDismissRequest = onDialogDismiss,
+            dismissOnClickOutside = !switching,
+            title = { Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp) },
+            text = body,
+            confirmButton = {
+                GmoTextButton(enabled = !switching, onClick = { onDialogDismiss(); onDialogManage() }) {
+                    Text("管理模型池")
+                }
+            },
+            dismissButton = {
+                GmoTextButton(enabled = !switching, onClick = onDialogDismiss) { Text("取消") }
+            },
+            allowScrollableChrome = false
+        )
+    } else {
+        WorkspaceDialogFrame(
+            title = title,
+            subtitle = subtitle,
+            onDismiss = onDialogDismiss,
+            dismissOnClickOutside = !switching,
+            dismissOnBackPress = !switching,
+            confirmButton = {
+                GmoTonalButton(
+                    enabled = !switching,
+                    tone = GmoButtonTone.PRIMARY,
+                    onClick = { onDialogDismiss(); onDialogManage() }
+                ) { Text("管理模型池") }
+            },
+            dismissButton = {
+                GmoTextButton(enabled = !switching, onClick = onDialogDismiss) { Text("取消") }
+            }
+        ) { body() }
     }
 }
 
@@ -159,12 +308,14 @@ internal fun ActiveModelSelectorPill(
 @Composable
 private fun ModelSelectorPillChip(
     active: ResolvedAiTarget?,
+    enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val gmo = GmoTheme.colors
     Surface(
         onClick = onClick,
+        enabled = enabled,
         modifier = modifier,
         shape = RoundedCornerShape(GmoMetricsDp.WELL_RADIUS.dp),
         color = gmo.surfaceWell,
@@ -176,10 +327,10 @@ private fun ModelSelectorPillChip(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = active?.let { "${it.profile.name} · ${it.model}" } ?: "配置模型",
+                text = if (!enabled) "正在切换模型…" else active?.let { "${it.profile.name} · ${it.model}" } ?: "配置模型",
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.Medium,
-                color = gmo.textPrimary,
+                color = if (enabled) gmo.textPrimary else gmo.textMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -189,10 +340,12 @@ private fun ModelSelectorPillChip(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @NonRestartableComposable
 @Composable
 private fun CrossProviderSwitchConfirmDialog(
     target: ResolvedAiTarget?,
+    busy: Boolean,
     onDismiss: () -> Unit,
     onConfirm: (ResolvedAiTarget, Boolean) -> Unit
 ) {
@@ -201,13 +354,18 @@ private fun CrossProviderSwitchConfirmDialog(
     if (com.example.globalminusone.ui.panel.LocalPanelModalHostOrNull.current != null) {
         com.example.globalminusone.ui.panel.PanelAlertDialog(
             onDismissRequest = onDismiss,
+            dismissOnClickOutside = !busy,
             title = { Text("切换至其他模型服务商") },
             text = { Text(body) },
-            confirmButton = { TextButton(onClick = { onConfirm(target, true) }) { Text("开启新对话") } },
+            confirmButton = {
+                GmoTonalButton(enabled = !busy, tone = GmoButtonTone.PRIMARY, onClick = { onConfirm(target, true) }) {
+                    Text(if (busy) "切换中…" else "开启新对话")
+                }
+            },
             dismissButton = {
-                Row {
-                    TextButton(onClick = onDismiss) { Text("取消") }
-                    TextButton(onClick = { onConfirm(target, false) }) { Text("保留当前对话") }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    GmoTextButton(enabled = !busy, onClick = onDismiss) { Text("取消") }
+                    GmoTextButton(enabled = !busy, onClick = { onConfirm(target, false) }) { Text("保留当前对话") }
                 }
             }
         )
@@ -215,10 +373,18 @@ private fun CrossProviderSwitchConfirmDialog(
         WorkspaceDialogFrame(
             title = "切换至其他模型服务商",
             onDismiss = onDismiss,
-            confirmButton = { TextButton(onClick = { onConfirm(target, true) }) { Text("开启新对话") } },
+            dismissOnClickOutside = !busy,
+            dismissOnBackPress = !busy,
+            confirmButton = {
+                GmoTonalButton(enabled = !busy, tone = GmoButtonTone.PRIMARY, onClick = { onConfirm(target, true) }) {
+                    Text(if (busy) "切换中…" else "开启新对话")
+                }
+            },
             dismissButton = {
-                TextButton(onClick = onDismiss) { Text("取消") }
-                TextButton(onClick = { onConfirm(target, false) }) { Text("保留当前对话") }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    GmoTextButton(enabled = !busy, onClick = onDismiss) { Text("取消") }
+                    GmoTextButton(enabled = !busy, onClick = { onConfirm(target, false) }) { Text("保留当前对话") }
+                }
             }
         ) { Text(body) }
     }
@@ -232,23 +398,30 @@ internal fun AgentMoreActionSheet(
     modifier: Modifier = Modifier
 ) {
     val gmo = GmoTheme.colors
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.34f))
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
+            .imePadding()
+            .navigationBarsPadding(),
         contentAlignment = Alignment.BottomCenter
     ) {
+        val sheetMaxHeight = (maxHeight * 0.85f).coerceAtLeast(160.dp).coerceAtMost(460.dp)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
+                .heightIn(max = sheetMaxHeight)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
             shape = RoundedCornerShape(topStart = GmoMetricsDp.SHEET_RADIUS.dp, topEnd = GmoMetricsDp.SHEET_RADIUS.dp),
             color = gmo.sheetBg,
             contentColor = gmo.textPrimary
         ) {
             Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 MoreActionSheetRow(Icons.Rounded.History, "历史对话", "查看、切换或删除过往会话") {
@@ -322,7 +495,7 @@ internal fun AgentOverlayScrimCard(
 ) {
     val gmo = GmoTheme.colors
     val scrimDismissEnabled = !busy && dismissOnClickOutside
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black.copy(alpha = 0.42f))
@@ -330,14 +503,17 @@ internal fun AgentOverlayScrimCard(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = { if (scrimDismissEnabled) onDismiss() }
-            ),
+            )
+            .imePadding()
+            .navigationBarsPadding(),
         contentAlignment = Alignment.BottomCenter
     ) {
+        val cardMaxHeight = (maxHeight - 24.dp).coerceAtLeast(160.dp).coerceAtMost(460.dp)
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(12.dp)
-                .heightIn(max = 460.dp)
+                .heightIn(max = cardMaxHeight)
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
             shape = RoundedCornerShape(GmoMetricsDp.CARD_RADIUS.dp),
             color = gmo.sheetBg,
@@ -365,9 +541,17 @@ private fun AgentOverlayScrimHeader(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(title, fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = gmo.textPrimary)
-        TextButton(enabled = !busy, onClick = onDismiss) {
-            Text(if (busy) "处理中…" else "关闭", fontSize = 12.sp, color = if (busy) gmo.textMuted else gmo.accentText)
+        Text(
+            title,
+            fontSize = 14.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = gmo.textPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        GmoTextButton(enabled = !busy, contentColor = gmo.accentText, onClick = onDismiss) {
+            Text(if (busy) "处理中…" else "关闭", fontSize = 12.sp)
         }
     }
 }
@@ -382,6 +566,7 @@ internal fun AgentSessionsOverlayBody(
 ) {
     val gmo = GmoTheme.colors
     var searchQuery by remember { mutableStateOf("") }
+    var pendingDeleteSession by remember { mutableStateOf<AgentSessionSummary?>(null) }
     val grouped = remember(sessions, searchQuery) { filterAndGroupAgentSessions(sessions, searchQuery) }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SessionSearchBarRow(searchQuery, { searchQuery = it }, onNewSession)
@@ -410,11 +595,24 @@ internal fun AgentSessionsOverlayBody(
                         )
                     }
                     items(list, key = { it.id }) { s ->
-                        SessionHistoryRow(s, s.id == activeSessionId, { onSelectSession(s.id) }, { onDeleteSession(s.id) })
+                        SessionHistoryRow(s, s.id == activeSessionId, { onSelectSession(s.id) }, { pendingDeleteSession = s })
                     }
                 }
             }
         }
+    }
+    pendingDeleteSession?.let { target ->
+        PanelConfirmDialog(
+            spec = GmoConfirmSpec(
+                title = "删除 AI 会话记录？",
+                message = "确定要删除「${target.title}」（共 ${target.messageCount} 条消息）吗？删除后无法恢复。",
+                confirmLabel = "确认删除",
+                destructive = true,
+                instanceKey = target.id,
+                onConfirm = { onDeleteSession(target.id) }
+            ),
+            onDismiss = { pendingDeleteSession = null }
+        )
     }
 }
 
@@ -467,7 +665,7 @@ private fun SessionHistoryRow(
     summary: AgentSessionSummary,
     active: Boolean,
     onSelect: () -> Unit,
-    onDelete: () -> Unit
+    onRequestDelete: () -> Unit
 ) {
     val gmo = GmoTheme.colors
     val time = remember(summary.updatedAtMs) {
@@ -509,21 +707,8 @@ private fun SessionHistoryRow(
                     color = gmo.textMuted
                 )
             }
-            var confirmDeleteSession by remember(summary.id) { mutableStateOf(false) }
-            IconButton(onClick = { confirmDeleteSession = true }, modifier = Modifier.size(28.dp)) {
+            IconButton(onClick = onRequestDelete, modifier = Modifier.size(28.dp)) {
                 Icon(Icons.Rounded.DeleteOutline, "删除", Modifier.size(16.dp), tint = gmo.destructive)
-            }
-            if (confirmDeleteSession) {
-                PanelConfirmDialog(
-                    spec = GmoConfirmSpec(
-                        title = "删除 AI 会话记录？",
-                        message = "确定要删除「${summary.title}」（共 ${summary.messageCount} 条消息）吗？删除后无法恢复。",
-                        confirmLabel = "确认删除",
-                        destructive = true,
-                        onConfirm = onDelete
-                    ),
-                    onDismiss = { confirmDeleteSession = false }
-                )
             }
         }
     }
@@ -538,7 +723,12 @@ internal fun AgentPrivacyOverlayBody(
 ) {
     val gmo = GmoTheme.colors
     var confirmClearSession by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         Text(
             "默认全部关闭。仅当对应开关开启时，AI 才能读取该模块内容；API Key 永不开放读取。撤权仅停止后续读取并自动隔离撤权前历史上下文，已发给模型的内容无法撤回。",
             fontSize = 11.5.sp,
@@ -562,7 +752,11 @@ internal fun AgentPrivacyOverlayBody(
             }
         }
         if (hasMessages && onStartFreshSession != null) {
-            FilledTonalButton(onClick = { confirmClearSession = true }, modifier = Modifier.fillMaxWidth()) {
+            GmoTonalButton(
+                onClick = { confirmClearSession = true },
+                tone = GmoButtonTone.DESTRUCTIVE,
+                modifier = Modifier.fillMaxWidth()
+            ) {
                 Text("清空历史上下文并开启新对话", fontSize = 12.sp)
             }
         }

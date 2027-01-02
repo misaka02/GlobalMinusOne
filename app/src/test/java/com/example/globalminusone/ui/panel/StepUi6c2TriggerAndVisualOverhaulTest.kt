@@ -498,35 +498,44 @@ class StepUi6c2TriggerAndVisualOverhaulTest {
         assertTrue(draft.hasAnyChanges())
         assertEquals(TriggerHudCancelOutcome.PROMPT_DISCARD, resolveTriggerHudCancelOutcome(draft.hasAnyChanges()))
 
-        // Edit spot B as well; simulate partial commit failure (spot A succeeds, spot B fails/rejected).
+        // Edit spot B as well; simulate partial commit failure (spot A writes, spot B fails -> spot A rolls back atomically).
         draft.updateSelectedTrigger { it.withTouchGeometry(offsetPercent = 18) }
         val attempt1Ids = mutableListOf<String>()
+        val persisted = linkedMapOf(spotA.id to spotA, spotB.id to spotB)
         val firstCommit = draft.commit(
             onUpdateTrigger = { error("multi-spot expected") },
             onUpdateBall = { error("multi-spot expected") },
-            onUpdateTriggerSpot = { id, _ ->
+            onUpdateTriggerSpot = { id, fn ->
                 attempt1Ids += id
-                id == spotA.id // spot B fails
+                if (id == spotB.id) {
+                    false
+                } else {
+                    persisted[id] = fn(persisted.getValue(id))
+                    true
+                }
             }
         )
         assertFalse("Commit must return false when any spot write fails", firstCommit)
-        assertEquals(listOf(spotA.id, spotB.id), attempt1Ids)
-        assertTrue("Failed spot B must remain dirty for retry", draft.hasAnyChanges())
+        assertEquals(listOf(spotA.id, spotB.id, spotA.id), attempt1Ids)
+        assertEquals("Spot A must roll back to baseline on mid-commit failure", 30, persisted.getValue(spotA.id).touchOffsetPercent)
+        assertTrue("All rolled-back spots must remain dirty for retry", draft.hasAnyChanges())
         assertEquals(18, draft.effectiveTrigger.touchOffsetPercent)
 
-        // Retry writes ONLY still-dirty spot B and then succeeds cleanly.
+        // Retry writes both dirty spots atomically and then succeeds cleanly.
         val attempt2Ids = mutableListOf<String>()
         val retryCommit = draft.commit(
             onUpdateTrigger = { error("multi-spot expected") },
             onUpdateBall = { error("multi-spot expected") },
             onUpdateTriggerSpot = { id, fn ->
                 attempt2Ids += id
-                assertEquals(18, fn(spotB).touchOffsetPercent)
+                persisted[id] = fn(persisted.getValue(id))
                 true
             }
         )
         assertTrue(retryCommit)
-        assertEquals(listOf(spotB.id), attempt2Ids)
+        assertEquals(listOf(spotA.id, spotB.id), attempt2Ids)
+        assertEquals(82, persisted.getValue(spotA.id).touchOffsetPercent)
+        assertEquals(18, persisted.getValue(spotB.id).touchOffsetPercent)
         assertFalse(draft.hasAnyChanges())
 
         // Single-spot commit failure preserves draft & sidePullHorizontalOffsetDp.
@@ -650,6 +659,7 @@ class StepUi6c2TriggerAndVisualOverhaulTest {
         assertEquals(0xFF6EA3E8.toInt(), resolveEdgeTriggerColorInt(0x006EA3E8L))
         assertEquals(DEFAULT_TOUCH_ALPHA, resolveEdgeTriggerAlpha(true, Float.NaN, isTouched = false, isSecondSlideHighlighted = false), 0.001f)
         assertEquals(MIN_TOUCH_ALPHA, resolveEdgeTriggerAlpha(true, 0f, isTouched = false, isSecondSlideHighlighted = false), 0.001f)
-        assertEquals(0f, resolveEdgeTriggerAlpha(false, 0.8f, isTouched = true, isSecondSlideHighlighted = true), 0.001f)
+        assertEquals(0f, resolveEdgeTriggerAlpha(false, 0.8f, isTouched = true, isSecondSlideHighlighted = false), 0.001f)
+        assertEquals(0.85f, resolveEdgeTriggerAlpha(false, 0.8f, isTouched = false, isSecondSlideHighlighted = true), 0.001f)
     }
 }

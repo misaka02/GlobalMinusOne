@@ -226,13 +226,15 @@ data class WorkspaceGestureSlice(
     val triggerConfig: TriggerConfig,
     val suspensionBallConfig: SuspensionBallConfig,
     val triggerSpots: List<TriggerSpotConfig>,
-    val subPanels: List<SubPanelConfig>
+    val subPanels: List<SubPanelConfig>,
+    val subPanelPages: Map<String, List<Pair<String, String>>> = emptyMap()
 ) {
     fun hasSameInputs(other: WorkspaceGestureSlice): Boolean =
         triggerConfig == other.triggerConfig &&
             suspensionBallConfig == other.suspensionBallConfig &&
             triggerSpots === other.triggerSpots &&
-            subPanels === other.subPanels
+            subPanels === other.subPanels &&
+            subPanelPages == other.subPanelPages
 }
 
 data class WorkspaceBehaviorSlice(
@@ -273,7 +275,11 @@ fun GlobalMinusOneState.toWorkspaceGestureSlice(): WorkspaceGestureSlice = Works
     triggerConfig = triggerConfig,
     suspensionBallConfig = suspensionBallConfig,
     triggerSpots = triggerSpots,
-    subPanels = subPanels
+    subPanels = subPanels,
+    subPanelPages = pages
+        .asSequence()
+        .filter { it.subPanelId.isNotBlank() }
+        .groupBy(keySelector = { it.subPanelId }, valueTransform = { it.id to it.name })
 )
 
 fun GlobalMinusOneState.toWorkspaceBehaviorSlice(): WorkspaceBehaviorSlice = WorkspaceBehaviorSlice(

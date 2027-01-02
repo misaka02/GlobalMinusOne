@@ -7,8 +7,8 @@ import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.security.AndroidKeyStoreSecretBox
 import com.example.globalminusone.data.storage.AppPrefs
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -61,6 +61,12 @@ internal sealed interface GitHubUploadOutcome {
     data class Conflict(val remoteSha: String, val reason: String) : GitHubUploadOutcome
 }
 
+internal enum class CloudAuthWriteOutcome {
+    SAVED,
+    STALE_EPOCH,
+    FAILED
+}
+
 /**
  * AndroidKeyStore-backed credential store for optional GitHub E2EE cloud sync.
  * Stored exclusively in [AppPrefs.GITHUB_SYNC] (`SECRET_NEVER_BACKUP`).
@@ -83,9 +89,14 @@ internal object GitHubAuthStore {
     private val repoNamePattern = Regex("^[A-Za-z0-9._-]{1,100}$")
     private val secretBox = AndroidKeyStoreSecretBox(KEYSTORE_ALIAS, "GitHubAuthStore")
     private val stateLock = Any()
+    private val authEpoch = AtomicLong(0L)
 
     private val _metadataVersion = MutableStateFlow(0L)
     val metadataVersion: StateFlow<Long> = _metadataVersion.asStateFlow()
+
+    fun currentAuthEpoch(): Long = authEpoch.get()
+
+    fun invalidateAuthEpoch(): Long = authEpoch.incrementAndGet()
 
     fun builtInClientId(): String = BuildConfig.GITHUB_DEFAULT_CLIENT_ID.trim()
 
@@ -142,22 +153,67 @@ internal object GitHubAuthStore {
         ok
     }
 
-    fun saveAuth(context: Context, accessToken: String, accountLogin: String): Boolean = synchronized(stateLock) {
+    fun saveAuth(context: Context, accessToken: String, accountLogin: String): Boolean =
+        saveAuthIfEpochMatches(context, accessToken, accountLogin, expectedEpoch = null) == CloudAuthWriteOutcome.SAVED
+
+    fun saveAuthIfEpochMatches(
+        context: Context,
+        accessToken: String,
+        accountLogin: String,
+        expectedEpoch: Long?
+    ): CloudAuthWriteOutcome = synchronized(stateLock) {
+        if (isStaleEpoch(expectedEpoch)) return@synchronized CloudAuthWriteOutcome.STALE_EPOCH
         val cleanToken = accessToken.trim()
         val cleanLogin = accountLogin.trim()
-        if (cleanToken.isEmpty() || cleanLogin.isEmpty()) return false
+        if (cleanToken.isEmpty() || cleanLogin.isEmpty()) return@synchronized CloudAuthWriteOutcome.FAILED
         val prefs = AppPrefs.open(context, AppPrefs.GITHUB_SYNC)
+        val encToken = secretBox.encryptOrNull(cleanToken) ?: return@synchronized CloudAuthWriteOutcome.FAILED
+        if (isStaleEpoch(expectedEpoch)) return@synchronized CloudAuthWriteOutcome.STALE_EPOCH
+        if (!writeAuthPrefs(prefs, cleanLogin, encToken)) return@synchronized CloudAuthWriteOutcome.FAILED
+        finalizeAuthEpochAdvance(prefs, expectedEpoch)
+    }
+
+    private fun isStaleEpoch(expectedEpoch: Long?): Boolean =
+        expectedEpoch != null && authEpoch.get() != expectedEpoch
+
+    private fun writeAuthPrefs(
+        prefs: android.content.SharedPreferences,
+        cleanLogin: String,
+        encToken: String
+    ): Boolean {
         val prevLogin = prefs.getString(KEY_ACCOUNT_LOGIN, "").orEmpty()
-        val encToken = secretBox.encryptOrNull(cleanToken) ?: return false
         val editor = prefs.edit().putString(KEY_ACCOUNT_LOGIN, cleanLogin).remove(KEY_PENDING_DEVICE_ENC)
         AndroidKeyStoreSecretBox.putOrRemove(editor, KEY_ACCESS_TOKEN_ENC, encToken)
         if (cleanLogin != prevLogin) {
             editor.remove(KEY_LAST_REMOTE_SHA)
         }
-        val ok = editor.commit()
-        if (ok) _metadataVersion.update { it + 1L }
-        ok
+        return editor.commit()
     }
+
+    private fun finalizeAuthEpochAdvance(
+        prefs: android.content.SharedPreferences,
+        expectedEpoch: Long?
+    ): CloudAuthWriteOutcome {
+        if (expectedEpoch == null) {
+            authEpoch.incrementAndGet()
+            _metadataVersion.update { it + 1L }
+            return CloudAuthWriteOutcome.SAVED
+        }
+        if (!authEpoch.compareAndSet(expectedEpoch, expectedEpoch + 1L)) {
+            clearAuthPrefs(prefs)
+            return CloudAuthWriteOutcome.STALE_EPOCH
+        }
+        _metadataVersion.update { it + 1L }
+        return CloudAuthWriteOutcome.SAVED
+    }
+
+    private fun clearAuthPrefs(prefs: android.content.SharedPreferences): Boolean =
+        prefs.edit()
+            .remove(KEY_ACCESS_TOKEN_ENC)
+            .remove(KEY_ACCOUNT_LOGIN)
+            .remove(KEY_LAST_REMOTE_SHA)
+            .remove(KEY_PENDING_DEVICE_ENC)
+            .commit()
 
     fun updateLastSyncMetadata(
         context: Context,
@@ -175,13 +231,8 @@ internal object GitHubAuthStore {
     }
 
     fun clearAuth(context: Context): Boolean = synchronized(stateLock) {
-        val prefs = AppPrefs.open(context, AppPrefs.GITHUB_SYNC)
-        val ok = prefs.edit()
-            .remove(KEY_ACCESS_TOKEN_ENC)
-            .remove(KEY_ACCOUNT_LOGIN)
-            .remove(KEY_LAST_REMOTE_SHA)
-            .remove(KEY_PENDING_DEVICE_ENC)
-            .commit()
+        authEpoch.incrementAndGet()
+        val ok = clearAuthPrefs(AppPrefs.open(context, AppPrefs.GITHUB_SYNC))
         if (ok) _metadataVersion.update { it + 1L }
         ok
     }
@@ -294,16 +345,51 @@ internal suspend fun pollGitHubDeviceFlow(
     return outcomeMessage ?: "GitHub 授权等待超时，请重试"
 }
 
-internal suspend fun finishGitHubDeviceLogin(context: Context, accessToken: String): String = withContext(NonCancellable) {
-    val login = GitHubSyncClient.fetchAuthenticatedLogin(accessToken).getOrElse { err ->
-        return@withContext err.message ?: "获取 GitHub 账号信息失败"
+internal suspend fun finishGitHubDeviceLogin(
+    context: Context,
+    accessToken: String,
+    expectedEpoch: Long? = null,
+    isStillCurrent: () -> Boolean = { true }
+): String = finishGitHubDeviceLoginWithHooks(
+    accessToken = accessToken,
+    expectedEpoch = expectedEpoch,
+    currentEpoch = { GitHubAuthStore.currentAuthEpoch() },
+    isStillCurrent = isStillCurrent,
+    fetchLogin = { GitHubSyncClient.fetchAuthenticatedLogin(it) },
+    saveAuth = { token, login, epoch ->
+        withContext(Dispatchers.IO) { GitHubAuthStore.saveAuthIfEpochMatches(context, token, login, epoch) }
     }
-    val ok = withContext(Dispatchers.IO) { GitHubAuthStore.saveAuth(context, accessToken, login) }
-    if (ok) {
-        AppRuntimeLogStore.info(RuntimeLogCategory.BACKUP, "GITHUB_OAUTH_OK", "GitHub 登录成功（@$login）")
-        "GitHub 登录成功（@$login），请确认已设置 6 位以上加密口令"
-    } else {
-        AppRuntimeLogStore.error(RuntimeLogCategory.BACKUP, "GITHUB_OAUTH_SAVE_FAIL", "GitHub 令牌加密保存失败")
-        "GitHub 令牌加密保存失败，请检查系统密钥库状态"
+)
+
+internal suspend fun finishGitHubDeviceLoginWithHooks(
+    accessToken: String,
+    expectedEpoch: Long?,
+    currentEpoch: () -> Long,
+    isStillCurrent: () -> Boolean,
+    fetchLogin: suspend (String) -> Result<String>,
+    saveAuth: suspend (String, String, Long?) -> CloudAuthWriteOutcome
+): String {
+    if (!isStillCurrent() || (expectedEpoch != null && currentEpoch() != expectedEpoch)) {
+        return "GitHub 授权已取消，未写入旧令牌"
+    }
+    val login = fetchLogin(accessToken).getOrElse { err ->
+        return err.message ?: "获取 GitHub 账号信息失败"
+    }
+    if (!isStillCurrent() || (expectedEpoch != null && currentEpoch() != expectedEpoch)) {
+        return "GitHub 授权已取消，未写入旧令牌"
+    }
+    return when (saveAuth(accessToken, login, expectedEpoch)) {
+        CloudAuthWriteOutcome.SAVED -> {
+            AppRuntimeLogStore.info(RuntimeLogCategory.BACKUP, "GITHUB_OAUTH_OK", "GitHub 登录成功（@$login）")
+            "GitHub 登录成功（@$login），请确认已设置 6 位以上加密口令"
+        }
+        CloudAuthWriteOutcome.STALE_EPOCH -> {
+            AppRuntimeLogStore.info(RuntimeLogCategory.BACKUP, "GITHUB_OAUTH_STALE_DROP", "检测到已断开或新授权会话，已丢弃过期 GitHub 令牌")
+            "GitHub 授权已取消，未写入旧令牌"
+        }
+        CloudAuthWriteOutcome.FAILED -> {
+            AppRuntimeLogStore.error(RuntimeLogCategory.BACKUP, "GITHUB_OAUTH_SAVE_FAIL", "GitHub 令牌加密保存失败")
+            "GitHub 令牌加密保存失败，请检查系统密钥库状态"
+        }
     }
 }

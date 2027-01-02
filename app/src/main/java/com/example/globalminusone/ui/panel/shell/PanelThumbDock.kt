@@ -89,6 +89,16 @@ internal fun PanelThumbDock(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (quickToolsExpanded) {
+                    Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { onQuickToolsToggle(false) }
+                } else {
+                    Modifier
+                }
+            )
             .padding(horizontal = 8.dp, vertical = 4.dp)
             .graphicsLayer { alpha = latestChromeAlpha() }
     ) {

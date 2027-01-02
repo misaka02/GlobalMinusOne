@@ -22,6 +22,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.NonRestartableComposable
 import androidx.compose.runtime.getValue
@@ -175,17 +176,23 @@ internal class ComponentEditDraft(private val baseline: ComponentItem) {
     var bgAlphaPercent by trackedInt("bgAlphaPercent", baseline.bgAlphaPercent)
     var selectedTextColor by tracked("selectedTextColor", baseline.textColorHex)
     var textAlphaPercent by trackedInt("textAlphaPercent", baseline.textAlphaPercent)
+    var childrenLayoutMutated by mutableStateOf(false)
+
+    fun hasAnyChangesComparedToBaseline(): Boolean =
+        childrenLayoutMutated || applyTo(baseline) != baseline
 
     internal data class DraftSnapshot(
         val touchedKeys: Set<String>,
         val item: ComponentItem,
-        val rowGapValue: Int
+        val rowGapValue: Int,
+        val childrenLayoutMutated: Boolean
     )
 
     fun captureSnapshot(): DraftSnapshot = DraftSnapshot(
         touchedKeys = touched.toSet(),
         item = applyTo(baseline),
-        rowGapValue = rowGap
+        rowGapValue = rowGap,
+        childrenLayoutMutated = childrenLayoutMutated
     )
 
     fun restoreSnapshot(snapshot: DraftSnapshot) {
@@ -231,6 +238,7 @@ internal class ComponentEditDraft(private val baseline: ComponentItem) {
         bgAlphaPercent = snap.bgAlphaPercent
         selectedTextColor = snap.textColorHex
         textAlphaPercent = snap.textAlphaPercent
+        childrenLayoutMutated = snapshot.childrenLayoutMutated
         touched.clear()
         touched.addAll(snapshot.touchedKeys)
     }
@@ -329,7 +337,9 @@ internal class ComponentEditDraft(private val baseline: ComponentItem) {
         bgColorHex = pick("selectedBgColor", baseline.bgColorHex, comp.bgColorHex),
         bgAlphaPercent = pick("bgAlphaPercent", baseline.bgAlphaPercent, comp.bgAlphaPercent),
         textColorHex = pick("selectedTextColor", baseline.textColorHex, comp.textColorHex),
-        textAlphaPercent = pick("textAlphaPercent", baseline.textAlphaPercent, comp.textAlphaPercent)
+        textAlphaPercent = pick("textAlphaPercent", baseline.textAlphaPercent, comp.textAlphaPercent),
+        containerComponents = if (childrenLayoutMutated) baseline.containerComponents else comp.containerComponents,
+        containerActions = if (childrenLayoutMutated) baseline.containerActions else comp.containerActions
     )
 }
 
@@ -403,6 +413,7 @@ fun ComponentEditModal(
     systemController: com.example.globalminusone.system.SystemController? = null,
     initialSection: String = "",
     lockedPageId: String? = null,
+    onRegisterDismissHandler: (((() -> Unit)?) -> Unit)? = null,
     onDismiss: () -> Unit
 ) {
     val palette = LocalPanelPalette.current
@@ -455,23 +466,28 @@ fun ComponentEditModal(
     val parentContainer = liveChildren.componentPath(item.id)?.dropLast(1)?.lastOrNull()
         ?.let { liveChildren.findComponent(it) }
     var section by remember(item.id, initialSection) { mutableStateOf(resolveInitialComponentEditTab(initialSection)) }
-    val initialSnapshot = remember(item.id) { item }
     val draft = remember(item.id) { ComponentEditDraft(item) }
-    val hasChanges = draft.applyTo(initialSnapshot) != initialSnapshot
+    val hasChanges = draft.hasAnyChangesComparedToBaseline()
     val tokens = currentPanelOverlayTokens(palette)
 
     fun syncLive(): Boolean {
-        textDirty = false
         val result = repository.tryUpdateComponent(originalPageId, item.id, draft::applyTo)
-        pendingDraft = result != LayoutMutationResult.APPLIED
+        val applied = result == LayoutMutationResult.APPLIED
+        if (applied) textDirty = false
+        pendingDraft = !applied
         reportWriteResult(result)
-        return !pendingDraft
+        return applied
     }
     val hasUnappliedDraft = pendingDraft && (textDirty || draft.applyTo(liveItem) != liveItem)
     fun flushBeforeExit(): Boolean = if (!textDirty && !hasUnappliedDraft) true else syncLive()
     fun requestClose() {
         if (textDirty) syncLive()
         if (pendingDraft && (textDirty || draft.applyTo(liveItem) != liveItem)) exitConfirmation = true else onDismiss()
+    }
+    val latestRequestClose by rememberUpdatedState(::requestClose)
+    DisposableEffect(onRegisterDismissHandler) {
+        onRegisterDismissHandler?.invoke { latestRequestClose() }
+        onDispose { onRegisterDismissHandler?.invoke(null) }
     }
     PropertyModalBack {
         when {
@@ -495,20 +511,22 @@ fun ComponentEditModal(
     }
 
     val applyOrientationChoice: (ComponentOrientation) -> Unit = { choice ->
-        applyOrientationToDraft(item, draft, liveSlice.pages.getOrNull(resolvedPageIndex), parentContainer, choice)
-        syncLive()
+        commitComponentLayoutEdit(draft, ::syncLive) {
+            applyOrientationToDraft(item, this, liveSlice.pages.getOrNull(resolvedPageIndex), parentContainer, choice)
+        }
     }
     val applyPresentationModeChoice: (LauncherCardPresentationMode) -> Unit = { mode ->
-        val next = withCardPresentationMode(draft.applyTo(liveItem), mode)
-        draft.w = next.w
-        draft.h = next.h
-        draft.gridSpanX = next.gridSpanX
-        draft.gridSpanY = next.gridSpanY
-        draft.autoHeight = next.autoHeight
-        draft.showTitle = next.showTitle
-        draft.intentUri = next.intentUri
-        draft.markdownUri = next.markdownUri
-        syncLive()
+        commitComponentLayoutEdit(draft, ::syncLive) {
+            val next = withCardPresentationMode(applyTo(liveItem), mode)
+            w = next.w
+            h = next.h
+            gridSpanX = next.gridSpanX
+            gridSpanY = next.gridSpanY
+            autoHeight = next.autoHeight
+            showTitle = next.showTitle
+            intentUri = next.intentUri
+            markdownUri = next.markdownUri
+        }
     }
     fun runGuardedExternalExit(action: () -> Unit) {
         when (decideComponentEditExternalExit(textDirty, hasUnappliedDraft, ::syncLive)) {
@@ -622,9 +640,10 @@ fun ComponentEditModal(
                     onSelectPresentationMode = applyPresentationModeChoice,
                     onSelectOrientation = applyOrientationChoice,
                     onSyncLive = ::syncLive,
+                    onFlushBeforeCompact = ::flushBeforeExit,
                     onTextEdit = { textDirty = true },
                     onRestoreIcon = if (draft.iconUri.isNotBlank() || liveItem.iconUri.isNotBlank()) {
-                        { draft.iconUri = ""; syncLive() }
+                        { commitComponentLayoutEdit(draft, ::syncLive) { iconUri = "" }; Unit }
                     } else null,
                     onPickIcon = { requestComponentPicker { pageId -> PanelFileBrowser.requestComponentIcon(context, pageId, item.id) } },
                     onPickFileOrImage = { isImage ->
@@ -633,6 +652,7 @@ fun ComponentEditModal(
                             else PanelFileBrowser.requestFile(context, pageId, item.id)
                         }
                     },
+                    onChildrenCompacted = { draft.childrenLayoutMutated = true },
                     onRequestWidgetReconfigure = requestWidgetReconfigure
                 )
             }
@@ -770,10 +790,12 @@ private fun ComponentEditTabBody(
     onSelectPresentationMode: (LauncherCardPresentationMode) -> Unit,
     onSelectOrientation: (ComponentOrientation) -> Unit,
     onSyncLive: () -> Boolean,
+    onFlushBeforeCompact: () -> Boolean,
     onTextEdit: () -> Unit,
     onRestoreIcon: (() -> Unit)?,
     onPickIcon: () -> Unit,
     onPickFileOrImage: (Boolean) -> Unit,
+    onChildrenCompacted: () -> Unit,
     onRequestWidgetReconfigure: (Int) -> Unit
 ) {
     when (section) {
@@ -822,12 +844,16 @@ private fun ComponentEditTabBody(
             ) {
                 Text("内边距 (dp)", style = GmoTypography.hint, color = colors.textSecondary, fontWeight = FontWeight.SemiBold)
                 PropertySpacingFields(draft.spacing.take(4)) { index, value ->
-                    draft.spacing = draft.spacing.toMutableList().also { it[index] = value }; onSyncLive()
+                    commitComponentLayoutEdit(draft, onSyncLive) {
+                        spacing = spacing.toMutableList().also { it[index] = value }
+                    }
                 }
                 GmoHairlineDivider(colors = colors)
                 Text("外边距 (dp)", style = GmoTypography.hint, color = colors.textSecondary, fontWeight = FontWeight.SemiBold)
                 PropertySpacingFields(draft.spacing.drop(4)) { index, value ->
-                    draft.spacing = draft.spacing.toMutableList().also { it[index + 4] = value }; onSyncLive()
+                    commitComponentLayoutEdit(draft, onSyncLive) {
+                        spacing = spacing.toMutableList().also { it[index + 4] = value }
+                    }
                 }
             }
             InlineTwoTapResetPill(
@@ -873,7 +899,9 @@ private fun ComponentEditTabBody(
                 resolvedPageIndex = resolvedPageIndex,
                 liveChildren = liveChildren,
                 repository = repository,
-                syncLive = onSyncLive
+                syncLive = onSyncLive,
+                flushBeforeCompact = onFlushBeforeCompact,
+                onChildrenCompacted = onChildrenCompacted
             )
         }
     }

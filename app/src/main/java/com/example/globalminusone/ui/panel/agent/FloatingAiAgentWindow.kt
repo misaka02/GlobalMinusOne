@@ -58,15 +58,19 @@ internal fun resolveCommittedAiWindowGeometry(
     xFraction: Float,
     yFraction: Float
 ): AiWindowGeometryState {
-    val sizeChanged = kotlin.math.abs(widthFraction - current.widthFraction) > 0.01f ||
-        kotlin.math.abs(heightFraction - current.heightFraction) > 0.01f
+    val safeW = widthFraction.takeIf { it.isFinite() } ?: current.widthFraction
+    val safeH = heightFraction.takeIf { it.isFinite() } ?: current.heightFraction
+    val safeX = xFraction.takeIf { it.isFinite() } ?: current.xFraction
+    val safeY = yFraction.takeIf { it.isFinite() } ?: current.yFraction
+    val sizeChanged = kotlin.math.abs(safeW - current.widthFraction) > 0.01f ||
+        kotlin.math.abs(safeH - current.heightFraction) > 0.01f
     val keepExpanded = current.isExpanded && !sizeChanged
     return AiWindowGeometryPolicy.clamp(
         AiWindowGeometryState(
-            widthFraction = widthFraction,
-            heightFraction = heightFraction,
-            xFraction = xFraction,
-            yFraction = yFraction,
+            widthFraction = safeW,
+            heightFraction = safeH,
+            xFraction = safeX,
+            yFraction = safeY,
             isExpanded = keepExpanded
         )
     )
@@ -177,9 +181,13 @@ private fun FloatingAiWindowBody(
     onDismissAiWindow: () -> Unit,
     onClosePanel: () -> Unit
 ) {
+    val guardedClosePanel: () -> Unit = { hostCloseBridge.requestHostClose(onClosePanel) }
     val onOpenPanelPod = rememberAgentPanelPodLauncher(
         repository = repository,
-        onClosePanel = onClosePanel,
+        onClosePanel = guardedClosePanel,
+        onBeforeOpenGate = { onApproved, onRejected ->
+            hostCloseBridge.requestHostClose(onApproved, onRejected)
+        },
         onAfterOpenSuccess = onDismissAiWindow
     )
     GlobalMinusOneTheme(darkTheme = isDark) {
@@ -204,7 +212,7 @@ private fun FloatingAiWindowBody(
                 hostVisible = visible,
                 callbacks = AgentChatCallbacks(
                     onOpenPanelPod = onOpenPanelPod,
-                    onBeforeCaptureLaunch = { onClosePanel() }
+                    onBeforeCaptureLaunch = guardedClosePanel
                 )
             )
         }

@@ -47,6 +47,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.MinusOneRepository
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.system.file.BrowserEntry
 import com.example.globalminusone.system.file.BrowserLocation
 import com.example.globalminusone.system.file.FileBrowserIo
@@ -58,6 +60,7 @@ import com.example.globalminusone.system.file.StorageVolumeInfo
 import com.example.globalminusone.system.file.bookmark
 import com.example.globalminusone.system.file.location
 import com.example.globalminusone.system.file.supportsTextEditing
+import com.example.globalminusone.theme.GmoTheme
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.PanelAlertDialog
@@ -65,8 +68,47 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+
+internal enum class DirectoryWriteAccess {
+    CHECKING,
+    WRITABLE,
+    READ_ONLY
+}
+
+internal fun canCloseFileManagementToBrowser(busy: Boolean): Boolean = !busy
+
+internal fun resolveFileDirectoryStatusLabel(rowsCount: Int, access: DirectoryWriteAccess): String {
+    val perm = when (access) {
+        DirectoryWriteAccess.CHECKING -> "检测权限中"
+        DirectoryWriteAccess.WRITABLE -> "可管理"
+        DirectoryWriteAccess.READ_ONLY -> "只读"
+    }
+    return "$rowsCount 项 · $perm"
+}
+
+/**
+ * Resolves definitive write access for an initial action so a fast directory cache hit
+ * never misclassifies a still-checking writable directory as read-only.
+ */
+internal suspend fun resolveDirectoryWriteAccessForInitialAction(
+    currentAccess: DirectoryWriteAccess,
+    checkWritable: suspend () -> Boolean
+): DirectoryWriteAccess = when (currentAccess) {
+    DirectoryWriteAccess.WRITABLE -> DirectoryWriteAccess.WRITABLE
+    DirectoryWriteAccess.READ_ONLY -> DirectoryWriteAccess.READ_ONLY
+    DirectoryWriteAccess.CHECKING -> if (checkWritable()) DirectoryWriteAccess.WRITABLE else DirectoryWriteAccess.READ_ONLY
+}
+
+internal suspend fun verifyAndOpenFileManagementEntry(
+    entry: BrowserEntry,
+    checkRead: suspend (BrowserLocation) -> Unit
+): Result<BrowserEntry> = runCatchingCancellable {
+    checkRead(entry.location)
+    entry
+}
 
 internal fun fileBytes(bytes: Long?): String {
     if (bytes == null) return "未知"
@@ -140,6 +182,8 @@ internal fun FileManagementPanel(
     var selecting by remember { mutableStateOf(false) }
     var reload by tasks.reload
     val busy by tasks.busy
+    var openingEntry by remember { mutableStateOf(false) }
+    val effectiveBusy = busy || openingEntry
     var notice by tasks.notice
     var noticeExpanded by remember { mutableStateOf(false) }
     var showHelp by remember { mutableStateOf(false) }
@@ -167,11 +211,11 @@ internal fun FileManagementPanel(
     var editorWindowClose by remember { mutableStateOf<FileWindowCloseRequest?>(null) }
 
     SideEffect {
-        onEditingChanged(newText || textEntry != null || busy)
+        onEditingChanged(newText || textEntry != null || effectiveBusy)
         onAnalyzerStateChanged(analyzerUi.section, analyzerUi.drillCategory)
     }
     val requestWindowClose by rememberUpdatedState<FileWindowCloseRequest> { allowed, cancelled ->
-        if (!busy) {
+        if (!effectiveBusy) {
             val editor = editorWindowClose
             if (newText || textEntry != null) editor?.invoke(allowed, cancelled) ?: cancelled()
             else { finishInput(); allowed() }
@@ -184,7 +228,7 @@ internal fun FileManagementPanel(
     val requestBack by rememberUpdatedState<() -> Unit> {
         val inspector = analyzerUi.inspector
         when {
-            busy -> Unit
+            effectiveBusy -> Unit
             editorBack != null -> editorBack?.invoke()
             clearRecentRequested -> clearRecentRequested = false
             pathInputOpen -> { finishInput(); pathInputOpen = false }
@@ -218,29 +262,60 @@ internal fun FileManagementPanel(
     }
 
     val chosen = rows.filter { it.location.key in selected }
-    val writable by produceState(false, current?.key, reload, expanded) {
-        value = current != null && expanded && withContext(Dispatchers.IO) { manager.canWrite(current) }
+    val writeAccess by produceState(DirectoryWriteAccess.CHECKING, current?.key, reload, expanded) {
+        if (current == null) {
+            value = DirectoryWriteAccess.READ_ONLY
+        } else if (!expanded) {
+            value = DirectoryWriteAccess.CHECKING
+        } else {
+            value = DirectoryWriteAccess.CHECKING
+            val canWrite = runCatchingCancellable {
+                withContext(Dispatchers.IO) { manager.canWrite(current) }
+            }.getOrDefault(false)
+            value = if (canWrite) DirectoryWriteAccess.WRITABLE else DirectoryWriteAccess.READ_ONLY
+        }
     }
+    val writable = writeAccess == DirectoryWriteAccess.WRITABLE
 
     fun runTask(mutates: Boolean = false, block: suspend FileManagementTaskSession.Task.() -> Unit) {
+        if (effectiveBusy) return
         tasks.run(mutates, expectedRootKey = current?.key, block = block)
+    }
+    fun closeToBrowser() {
+        if (canCloseFileManagementToBrowser(effectiveBusy)) {
+            finishInput()
+            tasks.cancel()
+            onClose(stack)
+        }
     }
     fun rememberVisit(entry: BrowserEntry) {
         val saved = entry.location.bookmark(entry.isDirectory, entry.mimeType)
         repository.updateFileBrowserConfig { it.copy(recent = (listOf(saved) + it.recent.filterNot { b -> b.location().key == entry.location.key }).take(30)) }
     }
-    fun openEntry(entry: BrowserEntry) {
-        if (busy) return
-        runCatchingCancellable {
-            manager.checkRead(entry.location)
-            rememberVisit(entry)
-            if (entry.isDirectory) {
-                stack = if (tab == "管理") stack + entry.location else listOf(entry.location)
-                selected = emptySet()
-            } else {
-                onOpen(entry, stack)
+    fun openEntry(entry: BrowserEntry, switchToManageOnDirectorySuccess: Boolean = false) {
+        if (effectiveBusy) return
+        openingEntry = true
+        scope.launch {
+            try {
+                val res = verifyAndOpenFileManagementEntry(entry) { loc ->
+                    withContext(Dispatchers.IO) { manager.checkRead(loc) }
+                }
+                res.onSuccess { verified ->
+                    rememberVisit(verified)
+                    if (verified.isDirectory) {
+                        stack = if (tab == "管理") stack + verified.location else listOf(verified.location)
+                        selected = emptySet()
+                        if (switchToManageOnDirectorySuccess) tab = "管理"
+                    } else {
+                        onOpen(verified, stack)
+                    }
+                }.onFailure { e ->
+                    notice = e.message ?: "访问失败，请重新授权"
+                }
+            } finally {
+                openingEntry = false
             }
-        }.onFailure { e -> notice = e.message ?: "访问失败，请重新授权" }
+        }
     }
     fun favorite(entries: List<BrowserEntry>) {
         repository.updateFileBrowserConfig { previous ->
@@ -251,20 +326,20 @@ internal fun FileManagementPanel(
         notice = "已收藏 ${entries.size} 项"
     }
     fun changeTab(value: String) {
-        if (busy) return
+        if (effectiveBusy) return
         finishInput()
         tab = value; form = null; properties = null; selected = emptySet(); selecting = false
     }
     fun toggleEntry(entry: BrowserEntry) {
-        if (busy) return
+        if (effectiveBusy) return
         selected = if (entry.location.key in selected) selected - entry.location.key else selected + entry.location.key
     }
     fun selectEntry(entry: BrowserEntry) {
-        if (busy) return
+        if (effectiveBusy) return
         selecting = true; selected = selected + entry.location.key
     }
     fun submitPath() {
-        if (busy) return
+        if (effectiveBusy) return
         val plan = runCatchingCancellable { FileWorkspacePathPolicy.plan(pathInput, stack) }
             .getOrElse { e -> pathInputError = e.message ?: "路径无效"; return }
         finishInput(); pathInputOpen = false
@@ -274,11 +349,12 @@ internal fun FileManagementPanel(
         }
     }
     fun navigateFromAnalyzer(targetStack: List<BrowserLocation>) {
+        if (effectiveBusy) return
         if (initialTab == "分析查找") onClose(targetStack)
         else { stack = targetStack; tab = "管理" }
     }
     fun sheetAction(title: String, icon: ImageVector, enabled: Boolean = true, destructive: Boolean = false, action: () -> Unit) =
-        FileWorkspaceAction(title, icon, enabled && !busy, destructive) { actionsMenuOpen = false; action() }
+        FileWorkspaceAction(title, icon, enabled && !effectiveBusy, destructive) { actionsMenuOpen = false; action() }
     val toolActions = listOf(
         sheetAction("新建文件夹", Icons.Folder, writable) { input = ""; form = "new" },
         sheetAction("新建文本", Icons.EditNote, writable) { newText = true },
@@ -315,7 +391,7 @@ internal fun FileManagementPanel(
         if (analyzerUi.trackedRootKey != current?.key) {
             analyzerUi.trackedRootKey = current?.key
             analyzer.statistics.value = current?.let { withContext(Dispatchers.IO) { runCatchingCancellable { manager.cachedScan(it) }.getOrNull() } }
-            analyzer.duplicateGroups.value = current?.let { withContext(Dispatchers.IO) { runCatchingCancellable { manager.cachedDuplicates(it) }.getOrNull() } }
+            analyzer.publishDuplicateScan(current?.let { withContext(Dispatchers.IO) { runCatchingCancellable { manager.cachedDuplicateScan(it) }.getOrNull() } })
             analyzer.results.value = null
             analyzerUi.drillCategory = null
             analyzerUi.categoryFilterQuery = ""
@@ -346,6 +422,10 @@ internal fun FileManagementPanel(
                 )
                 directory.error.value?.let { notice = it; return@LaunchedEffect }
                 if (pendingInitial) {
+                    val resolvedAccess = resolveDirectoryWriteAccessForInitialAction(writeAccess) {
+                        readDirectory { withContext(Dispatchers.IO) { manager.canWrite(current) } }
+                    }
+                    val effectiveWritable = resolvedAccess == DirectoryWriteAccess.WRITABLE
                     pendingInitial = false
                     val targetKeys = (initialEntries + listOfNotNull(initialEntry)).map { it.location.key }.toSet()
                     val targets = rows.filter { it.location.key in targetKeys }
@@ -353,22 +433,22 @@ internal fun FileManagementPanel(
                     selected = targets.map { it.location.key }.toSet()
                     selecting = selected.isNotEmpty()
                     when (initialAction) {
-                        "new" -> { input = ""; form = "new" }
-                        "newtext" -> newText = true
-                        "rename" -> if (target != null && writable) { input = target.name; form = "rename" }
-                        "delete" -> if (targets.isNotEmpty() && writable) form = "delete"
+                        "new" -> if (effectiveWritable) { input = ""; form = "new" }
+                        "newtext" -> if (effectiveWritable) { newText = true }
+                        "rename" -> if (target != null && effectiveWritable) { input = target.name; form = "rename" }
+                        "delete" -> if (targets.isNotEmpty() && effectiveWritable) form = "delete"
                         "properties" -> if (target != null) properties = readDirectory { manager.properties(target) }
                         "checksum" -> if (target != null && !target.isDirectory) {
                             properties = readDirectory { manager.properties(target) }
                             checksums = readDirectory { manager.calculateChecksums(target) }
                         }
                         "edit" -> if (target != null) textEntry = target
-                        "copy", "move" -> if (target != null && (initialAction == "copy" || writable)) {
+                        "copy", "move" -> if (target != null && (initialAction == "copy" || effectiveWritable)) {
                             clipboard = TransferClipboard(listOf(target), current, initialAction == "move")
                             selected = emptySet(); selecting = false
                         }
                     }
-                    if (!writable && initialAction in setOf("new", "newtext", "rename", "delete", "move")) {
+                    if (!effectiveWritable && initialAction in setOf("new", "newtext", "rename", "delete", "move")) {
                         notice = "此位置仅有只读权限；请返回存储入口添加可管理目录，原文件未修改"
                     }
                 }
@@ -376,7 +456,15 @@ internal fun FileManagementPanel(
             catch (e: Exception) { rows = emptyList(); notice = e.message ?: "无法读取目录" }
         }
     }
-    LaunchedEffect(Unit) { volumes = manager.volumes() }
+    LaunchedEffect(manager) {
+        volumes = withContext(Dispatchers.IO) {
+            runCatchingCancellable { manager.volumes() }
+                .onFailure { err ->
+                    AppRuntimeLogStore.warn(RuntimeLogCategory.FILE, "FILE_VOLUMES_LOAD_FAIL", err.message.orEmpty().take(120))
+                }
+                .getOrDefault(emptyList())
+        }
+    }
     DisposableEffect(Unit) { onDispose { tasks.cancel(); finishInput() } }
 
     val palette = opaqueFilePalette(LocalPanelPalette.current)
@@ -386,15 +474,15 @@ internal fun FileManagementPanel(
                 FileManagementTopHeader(
                     form = form, properties = properties, tab = tab, selecting = selecting,
                     selectedCount = selected.size, rowsCount = rows.size, stack = stack, current = current,
-                    writable = writable, busy = busy, analyzerUi = analyzerUi, palette = palette,
+                    writeAccess = writeAccess, busy = effectiveBusy, analyzerUi = analyzerUi, palette = palette,
                     onRequestBack = { requestBack() },
                     onExitSelection = { selecting = false; selected = emptySet() },
                     onToggleSelectAll = { selected = if (selected.size == rows.size) emptySet() else rows.map { it.location.key }.toSet() },
-                    onPathBack = { if (!busy) { if (stack.isEmpty()) onClose(stack) else stack = stack.dropLast(1) } },
-                    onPathSegment = { if (!busy) stack = stack.take(it + 1) },
-                    onPathInput = { if (!busy && current != null) { pathInput = fileWorkspacePath(current); pathInputError = null; pathInputOpen = true } },
-                    onOpenNavigationMenu = { navigationMenu = true },
-                    onCloseToBrowser = { tasks.cancel(); onClose(stack) }
+                    onPathBack = { if (!effectiveBusy) { if (stack.isEmpty()) closeToBrowser() else stack = stack.dropLast(1) } },
+                    onPathSegment = { if (!effectiveBusy) stack = stack.take(it + 1) },
+                    onPathInput = { if (!effectiveBusy && current != null) { pathInput = fileWorkspacePath(current); pathInputError = null; pathInputOpen = true } },
+                    onOpenNavigationMenu = { if (!effectiveBusy) navigationMenu = true },
+                    onCloseToBrowser = ::closeToBrowser
                 )
                 HorizontalDivider(color = palette.cardBorder.copy(alpha = .35f))
             }
@@ -417,19 +505,19 @@ internal fun FileManagementPanel(
                     properties = properties, checksums = checksums, hashCompareInput = hashCompareInput,
                     onHashCompareChange = { hashCompareInput = it }, chosen = chosen, initialEntry = initialEntry,
                     form = form, input = input, onInputChange = { input = it }, current = current,
-                    busy = busy, palette = palette, manager = manager, repository = repository,
+                    busy = effectiveBusy, palette = palette, manager = manager, repository = repository,
                     onFinishInput = ::finishInput, onClearForm = { form = null },
                     onClearProperties = { properties = null; checksums = null },
                     onSetChecksums = { checksums = it }, onSetNotice = { notice = it }, onRunTask = ::runTask
                 )
                 tab == "最近收藏" -> FileManagementRecentAndFavoritesPane(
-                    config = config, busy = busy,
-                    onOpenEntry = { entry -> openEntry(entry); tab = "管理" },
+                    config = config, busy = effectiveBusy,
+                    onOpenEntry = { entry -> openEntry(entry, switchToManageOnDirectorySuccess = true) },
                     onRemoveFavorite = { b -> repository.updateFileBrowserConfig { it.copy(favorites = it.favorites.filterNot { saved -> saved == b }) } },
                     onRequestClearRecent = { clearRecentRequested = true }
                 )
                 current == null -> FileManagementVolumesAndRootsPane(
-                    volumes = volumes, roots = config.roots, busy = busy,
+                    volumes = volumes, roots = config.roots, busy = effectiveBusy,
                     onOpenShared = {
                         if (browser.hasAllFilesAccess()) stack = listOf(browser.sharedLocation())
                         else notice = "共享存储未授权。返回浏览页点明确授权入口；也可只授权下方目录"
@@ -438,7 +526,7 @@ internal fun FileManagementPanel(
                 )
                 tab == "分析查找" -> FileManagementAnalyzerPane(
                     state = analyzerUi, current = current, stack = stack, expanded = expanded, reload = reload,
-                    busy = busy, writable = writable, palette = palette, manager = manager,
+                    busy = effectiveBusy, writable = writable, palette = palette, manager = manager,
                     onFinishInput = ::finishInput, onSetNotice = { notice = it }, onRunTask = ::runTask,
                     onFavorite = ::favorite, onOpenEntry = ::openEntry, onNavigateToDirectory = ::navigateFromAnalyzer
                 )
@@ -453,8 +541,8 @@ internal fun FileManagementPanel(
                                 runTask(mutates = true) {
                                     executePanelClipboardPaste(clip, current, manager) { nextClip, msg -> clipboard = nextClip; notice = msg }
                                 }
-                            }, enabled = !busy && writable) { Text("粘贴") }
-                            IconButton(onClick = { clipboard = null }, enabled = !busy) { Icon(Icons.Close, "取消待粘贴") }
+                            }, enabled = !effectiveBusy && writable) { Text("粘贴") }
+                            IconButton(onClick = { clipboard = null }, enabled = !effectiveBusy) { Icon(Icons.Close, "取消待粘贴") }
                         }
                         HorizontalDivider(color = palette.cardBorder.copy(alpha = .35f))
                     }
@@ -475,33 +563,33 @@ internal fun FileManagementPanel(
                         }
                         items(rows, key = { it.location.key }) { entry ->
                             ManagementEntryRow(
-                                entry, enabled = !busy, selectionMode = selecting, selected = entry.location.key in selected,
+                                entry, enabled = !effectiveBusy, selectionMode = selecting, selected = entry.location.key in selected,
                                 onClick = { if (selecting) toggleEntry(entry) else openEntry(entry) },
                                 onLongClick = { selectEntry(entry) },
-                                onMenu = { selected = setOf(entry.location.key); selecting = true; actionsMenuOpen = true }
+                                onMenu = { if (!effectiveBusy) { selected = setOf(entry.location.key); selecting = true; actionsMenuOpen = true } }
                             )
                         }
                     }
                     if (selecting) {
                         FileWorkspaceBottomBar(
                             listOf(
-                                FileWorkspaceAction("复制", Icons.ContentCopy, !busy && chosen.isNotEmpty()) {
+                                FileWorkspaceAction("复制", Icons.ContentCopy, !effectiveBusy && chosen.isNotEmpty()) {
                                     clipboard = TransferClipboard(chosen.toList(), current, false); selected = emptySet(); selecting = false
                                 },
-                                FileWorkspaceAction("移动", Icons.SwapHoriz, !busy && chosen.isNotEmpty() && writable) {
+                                FileWorkspaceAction("移动", Icons.SwapHoriz, !effectiveBusy && chosen.isNotEmpty() && writable) {
                                     clipboard = TransferClipboard(chosen.toList(), current, true); selected = emptySet(); selecting = false
                                 },
-                                FileWorkspaceAction("删除", Icons.Delete, !busy && chosen.isNotEmpty() && writable, destructive = true) { form = "delete" },
-                                FileWorkspaceAction("更多", Icons.MoreVert, !busy) { actionsMenuOpen = true }
+                                FileWorkspaceAction("删除", Icons.Delete, !effectiveBusy && chosen.isNotEmpty() && writable, destructive = true) { form = "delete" },
+                                FileWorkspaceAction("更多", Icons.MoreVert, !effectiveBusy) { actionsMenuOpen = true }
                             )
                         )
                     } else {
                         FileWorkspaceBottomBar(
                             listOf(
-                                FileWorkspaceAction("新建目录", Icons.Add, !busy && writable) { input = ""; form = "new" },
-                                FileWorkspaceAction("多选", Icons.Checklist, !busy && rows.isNotEmpty()) { selecting = true },
-                                FileWorkspaceAction("工具", Icons.MoreVert, !busy) { actionsMenuOpen = true },
-                                FileWorkspaceAction("返回浏览", Icons.ArrowBack, !busy) { onClose(stack) }
+                                FileWorkspaceAction("新建目录", Icons.Add, !effectiveBusy && writable) { input = ""; form = "new" },
+                                FileWorkspaceAction("多选", Icons.Checklist, !effectiveBusy && rows.isNotEmpty()) { selecting = true },
+                                FileWorkspaceAction("工具", Icons.MoreVert, !effectiveBusy) { actionsMenuOpen = true },
+                                FileWorkspaceAction("返回浏览", Icons.ArrowBack, canCloseFileManagementToBrowser(effectiveBusy)) { closeToBrowser() }
                             )
                         )
                     }
@@ -526,7 +614,7 @@ internal fun FileManagementPanel(
         if (current != null) {
             FileManagementAnalyzerInspectorOverlay(
                 state = analyzerUi, current = current, stack = stack, reload = reload, expanded = expanded,
-                busy = busy, scope = scope, browser = browser, manager = manager, repository = repository,
+                busy = effectiveBusy, scope = scope, browser = browser, manager = manager, repository = repository,
                 onFinishInput = ::finishInput, onSetNotice = { notice = it }, onRunTask = ::runTask,
                 onOpenEntry = ::openEntry, onNavigateToDirectory = ::navigateFromAnalyzer, onFavorite = ::favorite
             )
@@ -534,26 +622,26 @@ internal fun FileManagementPanel(
     }
     if (current != null) {
         FileManagementAnalyzerConfirmDialogs(
-            state = analyzerUi, busy = busy, manager = manager, onSetNotice = { notice = it }, onRunTask = ::runTask
+            state = analyzerUi, busy = effectiveBusy, manager = manager, onSetNotice = { notice = it }, onRunTask = ::runTask
         )
     }
     if (clearRecentRequested) {
         PanelAlertDialog(
-            onDismissRequest = { clearRecentRequested = false },
+            onDismissRequest = { if (!effectiveBusy) clearRecentRequested = false },
             title = { Text("清空最近访问记录？") },
             text = { Text("将删除文件浏览器的 ${config.recent.size} 条最近访问记录，无法撤销。") },
             confirmButton = {
                 TextButton(
                     onClick = { repository.updateFileBrowserConfig { it.copy(recent = emptyList()) }; clearRecentRequested = false },
-                    enabled = !busy && config.recent.isNotEmpty()
-                ) { Text("确认清空", color = MaterialTheme.colorScheme.error) }
+                    enabled = !effectiveBusy && config.recent.isNotEmpty()
+                ) { Text("确认清空", color = GmoTheme.colors.destructive) }
             },
-            dismissButton = { TextButton(onClick = { clearRecentRequested = false }) { Text("取消") } }
+            dismissButton = { TextButton(onClick = { clearRecentRequested = false }, enabled = !effectiveBusy) { Text("取消") } }
         )
     }
     if (pathInputOpen) {
         PanelAlertDialog(
-            onDismissRequest = { finishInput(); pathInputOpen = false },
+            onDismissRequest = { if (!effectiveBusy) { finishInput(); pathInputOpen = false } },
             title = { Text("输入路径") },
             text = {
                 com.example.globalminusone.ui.shared.GmoTextField(
@@ -568,8 +656,8 @@ internal fun FileManagementPanel(
                     keyboardActions = KeyboardActions(onGo = { submitPath() })
                 )
             },
-            confirmButton = { TextButton(onClick = { submitPath() }, enabled = !busy) { Text("前往") } },
-            dismissButton = { TextButton(onClick = { finishInput(); pathInputOpen = false }, enabled = !busy) { Text("取消") } }
+            confirmButton = { TextButton(onClick = { submitPath() }, enabled = !effectiveBusy) { Text("前往") } },
+            dismissButton = { TextButton(onClick = { finishInput(); pathInputOpen = false }, enabled = !effectiveBusy) { Text("取消") } }
         )
     }
 }
@@ -584,7 +672,7 @@ private fun FileManagementTopHeader(
     rowsCount: Int,
     stack: List<BrowserLocation>,
     current: BrowserLocation?,
-    writable: Boolean,
+    writeAccess: DirectoryWriteAccess,
     busy: Boolean,
     analyzerUi: FileManagementAnalyzerUiState,
     palette: com.example.globalminusone.ui.panel.PanelPalette,
@@ -608,8 +696,8 @@ private fun FileManagementTopHeader(
         )
         tab == "管理" -> FileWorkspacePathBar(
             stack, "存储位置",
-            if (current == null) "选择目录" else "$rowsCount 项 · ${if (writable) "可管理" else "只读"}",
-            onBack = onPathBack, onSegment = onPathSegment, onInput = onPathInput
+            if (current == null) "选择目录" else resolveFileDirectoryStatusLabel(rowsCount, writeAccess),
+            onBack = onPathBack, onSegment = onPathSegment, onInput = onPathInput, enabled = !busy
         )
         else -> FileManagementTabHeader(
             tab = tab,
@@ -665,10 +753,10 @@ private fun FileManagementTabHeader(
             ?: "存储分析与清理 ▾"
     } else "最近与收藏 ▾"
     Row(Modifier.fillMaxWidth().heightIn(min = 46.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onRequestBack) { Icon(Icons.ArrowBack, "返回") }
+        IconButton(onClick = onRequestBack, enabled = !busy) { Icon(Icons.ArrowBack, "返回") }
         Box(Modifier.weight(1f)) {
             TextButton(onClick = onOpenNavigationMenu, enabled = !busy) { Text(headerLabel, fontWeight = FontWeight.SemiBold) }
         }
-        TextButton(onClick = onCloseToBrowser) { Text("返回目录") }
+        TextButton(onClick = onCloseToBrowser, enabled = !busy) { Text("返回目录") }
     }
 }

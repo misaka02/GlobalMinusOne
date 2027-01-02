@@ -25,10 +25,35 @@ internal data class GmoConfirmSpec(
     val confirmLabel: String = "确认删除",
     val cancelLabel: String = "取消",
     val destructive: Boolean = true,
-    val onConfirm: () -> Unit
+    val onConfirm: () -> Unit,
+    val instanceKey: Any? = null
 )
 
-/** Single-fire confirmation guard preventing duplicate execution on rapid double taps or close animations. */
+/**
+ * Stable dialog identity decoupled from ephemeral callback lambdas so parent recomposition
+ * during a slow dismiss never resets [ConfirmActionSingleFireGuard], while replacing a dialog
+ * with new text or an explicit [instanceKey] cleanly creates a fresh guard.
+ */
+internal data class ConfirmGuardIdentity(
+    val title: String,
+    val message: String,
+    val confirmLabel: String,
+    val cancelLabel: String,
+    val destructive: Boolean,
+    val instanceKey: Any?
+)
+
+internal fun confirmGuardIdentityOf(spec: GmoConfirmSpec): ConfirmGuardIdentity =
+    ConfirmGuardIdentity(
+        title = spec.title,
+        message = spec.message,
+        confirmLabel = spec.confirmLabel,
+        cancelLabel = spec.cancelLabel,
+        destructive = spec.destructive,
+        instanceKey = spec.instanceKey
+    )
+
+/** Single-fire confirmation guard preventing duplicate execution on rapid double taps or slow close animations. */
 @Stable
 internal class ConfirmActionSingleFireGuard {
     var hasFired by mutableStateOf(false)
@@ -43,6 +68,12 @@ internal class ConfirmActionSingleFireGuard {
     }
 }
 
+@Composable
+internal fun rememberConfirmSingleFireGuard(spec: GmoConfirmSpec): ConfirmActionSingleFireGuard {
+    val identity = confirmGuardIdentityOf(spec)
+    return remember(identity) { ConfirmActionSingleFireGuard() }
+}
+
 /** Evaluates whether a modal dialog may dismiss via outside tap or back press. */
 internal fun isDialogDismissAllowed(busy: Boolean, dismissOnClickOutside: Boolean): Boolean =
     !busy && dismissOnClickOutside
@@ -55,9 +86,7 @@ internal fun WorkspaceConfirmDialog(
     onDismiss: () -> Unit
 ) {
     val colors = GmoTheme.colors
-    val confirmGuard = remember(spec.title, spec.message, spec.confirmLabel, spec.destructive) {
-        ConfirmActionSingleFireGuard()
-    }
+    val confirmGuard = rememberConfirmSingleFireGuard(spec)
     val actionEnabled = !busy && !confirmGuard.hasFired
     val dismissOutsideAllowed = isDialogDismissAllowed(busy = busy, dismissOnClickOutside = !spec.destructive) &&
         !confirmGuard.hasFired
@@ -107,6 +136,7 @@ internal fun WorkspaceUnsavedChangesDialog(
     message: String = "当前表单仍有尚未保存的改动，关闭后将丢失这些输入。",
     discardLabel: String = "放弃更改",
     keepEditingLabel: String = "继续编辑",
+    instanceKey: Any? = null,
     onDiscard: () -> Unit,
     onKeepEditing: () -> Unit
 ) {
@@ -117,7 +147,8 @@ internal fun WorkspaceUnsavedChangesDialog(
             confirmLabel = discardLabel,
             cancelLabel = keepEditingLabel,
             destructive = true,
-            onConfirm = onDiscard
+            onConfirm = onDiscard,
+            instanceKey = instanceKey
         ),
         onDismiss = onKeepEditing
     )

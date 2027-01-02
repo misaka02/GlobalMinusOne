@@ -49,6 +49,8 @@ data class OverlayPanelMountSpec(
     val activeSessionProvider: () -> ActivePanelSession,
     val openSessionTokenProvider: () -> Int,
     val triggerZoneRequestTokenProvider: () -> Int = { 0 },
+    val triggerZoneTargetSpotIdProvider: () -> String? = { null },
+    val onConsumeTriggerZoneRequest: (Int) -> Unit = {},
     val onBindClearInputFocus: ((() -> Unit)?) -> Unit,
     val onDragCloseProgress: (Float) -> Unit,
     val onSettleDragClose: (shouldClose: Boolean, velocityProgressPerSec: Float) -> Unit,

@@ -93,3 +93,90 @@ internal class OverlayServiceLifecycleState {
         foregroundReady = false
     }
 }
+
+internal data class TriggerZoneLaunchRequest(
+    val token: Int,
+    val spotId: String?
+)
+
+internal enum class TriggerZoneLaunchOutcome {
+    LAUNCHED,
+    BLOCKED_LAYOUT_LOCKED,
+    BLOCKED_BLACKLISTED,
+    PANEL_OPEN_FAILED,
+    EDIT_MODE_REJECTED
+}
+
+/**
+ * Coordinates one-shot launch requests for the full-screen trigger-zone drag HUD:
+ * - Validates layout lock and blacklist BEFORE mutating global edit mode.
+ * - Opens the panel window BEFORE entering edit mode and rolls back edit mode if open animation
+ *   fails or aborts.
+ * - Emits a monotonic token consumed exactly once by the panel host so window recreation or
+ *   subsequent layout-unlock can never ghost-replay a stale request.
+ */
+internal class TriggerZoneLaunchCoordinator(
+    private val onPendingChanged: (TriggerZoneLaunchRequest?) -> Unit = {}
+) {
+    private var nextToken: Int = 0
+
+    var pendingRequest: TriggerZoneLaunchRequest? = null
+        private set
+
+    private fun updatePending(next: TriggerZoneLaunchRequest?) {
+        if (pendingRequest != next) {
+            pendingRequest = next
+            onPendingChanged(next)
+        }
+    }
+
+    fun launch(
+        spotId: String?,
+        layoutLocked: Boolean,
+        blacklisted: Boolean,
+        wasAlreadyEditing: Boolean,
+        wasPanelAlreadyOpen: Boolean,
+        openPanel: (onRollback: () -> Unit) -> Boolean,
+        enterEditMode: () -> Boolean,
+        rollbackEditMode: () -> Unit,
+        closePanelIfRejected: () -> Unit
+    ): TriggerZoneLaunchOutcome {
+        if (layoutLocked) return TriggerZoneLaunchOutcome.BLOCKED_LAYOUT_LOCKED
+        if (blacklisted) return TriggerZoneLaunchOutcome.BLOCKED_BLACKLISTED
+
+        var issuedToken = 0
+        var enteredEditModeHere = false
+        val opened = openPanel {
+            if (issuedToken > 0 && pendingRequest?.token == issuedToken) {
+                updatePending(null)
+            }
+            if (enteredEditModeHere) {
+                enteredEditModeHere = false
+                rollbackEditMode()
+            }
+        }
+        if (!opened) return TriggerZoneLaunchOutcome.PANEL_OPEN_FAILED
+
+        if (!wasAlreadyEditing) {
+            if (!enterEditMode()) {
+                if (!wasPanelAlreadyOpen) closePanelIfRejected()
+                return TriggerZoneLaunchOutcome.EDIT_MODE_REJECTED
+            }
+            enteredEditModeHere = true
+        }
+
+        issuedToken = ++nextToken
+        updatePending(TriggerZoneLaunchRequest(issuedToken, spotId?.takeIf { it.isNotBlank() }))
+        return TriggerZoneLaunchOutcome.LAUNCHED
+    }
+
+    fun consume(token: Int): Boolean {
+        if (token <= 0 || pendingRequest?.token != token) return false
+        updatePending(null)
+        return true
+    }
+
+    fun clear() {
+        updatePending(null)
+    }
+}

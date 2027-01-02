@@ -892,7 +892,10 @@ class FileWorkspaceOverhaulRegressionTest {
         scanCache[posixRootLoc.key] = FileStorageAnalyzerEngine.ScanCacheEntry("perm-1", dummyScan)
         scanCache[rootLoc.key] = FileStorageAnalyzerEngine.ScanCacheEntry("perm-1", dummyScan)
         scanCache[safRootLoc.key] = FileStorageAnalyzerEngine.ScanCacheEntry("perm-1", dummyScan)
-        dupCache[rootLoc.key] = FileStorageAnalyzerEngine.DuplicateCacheEntry("perm-1", emptyList())
+        dupCache[rootLoc.key] = FileStorageAnalyzerEngine.DuplicateCacheEntry(
+            "perm-1",
+            com.example.globalminusone.system.file.DuplicateScanResult(emptyList())
+        )
         engine.applyDeleted(
             BrowserEntry(
                 location = posixRootLoc,
@@ -942,5 +945,69 @@ class FileWorkspaceOverhaulRegressionTest {
             assertEquals("simulated disk failure", e.message)
         }
         assertEquals("onMutated must run in finally on failed saveText", 1, mutatedCount.get())
+    }
+
+    @Test
+    fun `truncated empty duplicate scan shows truncation banner without clean claim and rescan clears flags`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val root = BrowserLocation("dups-root", path = "/storage/emulated/0/dups-empty-trunc")
+        // 51 distinct-size buckets of 2 files each with distinct bytes: exceeds 50-bucket cap while yielding 0 duplicate groups.
+        val entries = ArrayList<BrowserEntry>(102)
+        val contentByKey = HashMap<String, ByteArray>(102)
+        for (bucket in 1..51) {
+            val size = (bucket * 16).toLong()
+            for (copy in 0..1) {
+                val loc = BrowserLocation("b${bucket}_$copy.bin", path = "/storage/emulated/0/dups-empty-trunc/b${bucket}_$copy.bin")
+                entries += BrowserEntry(loc, loc.title, false, "application/octet-stream", size, bucket.toLong())
+                contentByKey[loc.key] = ByteArray(size.toInt()) { idx -> ((bucket * 3 + copy * 17 + idx) and 0xFF).toByte() }
+            }
+        }
+        val engine = FileStorageAnalyzerEngine(
+            permissionKey = { "perm-trunc" },
+            checkRead = {},
+            listDirectory = { if (it.key == root.key) entries else emptyList() },
+            openStream = { loc -> java.io.ByteArrayInputStream(checkNotNull(contentByKey[loc.key])) },
+            scanCache = linkedMapOf(),
+            duplicateCache = linkedMapOf(),
+            ioDispatcher = dispatcher
+        )
+        val scan = engine.findDuplicateFilesDetailed(root, force = true)
+        assertTrue("51 size buckets must mark scan truncated=true", scan.truncated)
+        assertTrue("Non-matching pairs must produce empty duplicate groups", scan.groups.isEmpty())
+        assertTrue("Truncation reasons must explain bucket cap", scan.truncationReasons.isNotEmpty())
+
+        val analyzer = com.example.globalminusone.ui.panel.file.FileManagementAnalyzerState()
+        val inspector = com.example.globalminusone.ui.panel.file.FileInspectorState()
+        analyzer.publishDuplicateScan(scan)
+        assertTrue(analyzer.duplicateTruncated.value)
+        assertEquals(scan.truncationReasons, analyzer.duplicateTruncationReasons.value)
+
+        val truncEmptyUi = com.example.globalminusone.ui.panel.file.resolveDuplicateEmptyPresentation(
+            truncated = analyzer.duplicateTruncated.value,
+            reasons = analyzer.duplicateTruncationReasons.value
+        )
+        assertTrue("Truncated empty state must render truncation banner", truncEmptyUi.showTruncationBanner)
+        assertTrue(truncEmptyUi.truncationSummary.orEmpty().contains("结果已截断"))
+        assertTrue(truncEmptyUi.truncationSummary.orEmpty().contains("50"))
+        assertFalse(
+            "Truncated empty state must NEVER claim directory is clean",
+            truncEmptyUi.emptyCardText.contains("很干净")
+        )
+
+        val cleanEmptyUi = com.example.globalminusone.ui.panel.file.resolveDuplicateEmptyPresentation(
+            truncated = false,
+            reasons = emptyList()
+        )
+        assertFalse(cleanEmptyUi.showTruncationBanner)
+        assertNull(cleanEmptyUi.truncationSummary)
+        assertTrue(cleanEmptyUi.emptyCardText.contains("很干净"))
+
+        // Rescan must clear duplicateGroups AND duplicateTruncated / duplicateTruncationReasons together.
+        inspector.open(entries.first())
+        com.example.globalminusone.ui.panel.file.resetAnalyzerStateForRescan(analyzer, inspector)
+        assertNull(analyzer.duplicateGroups.value)
+        assertFalse("onRescan must reset duplicateTruncated to false", analyzer.duplicateTruncated.value)
+        assertTrue("onRescan must clear duplicateTruncationReasons", analyzer.duplicateTruncationReasons.value.isEmpty())
+        assertNull(inspector.entry.value)
     }
 }

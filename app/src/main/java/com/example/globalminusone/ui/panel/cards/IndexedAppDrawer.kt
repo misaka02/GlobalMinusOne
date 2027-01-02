@@ -30,6 +30,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.globalminusone.data.AppAppearanceOverride
 import com.example.globalminusone.data.policy.AppQuickSearchMatcher
 import com.example.globalminusone.data.policy.TabletAdaptiveUiPolicy
 import com.example.globalminusone.system.AppAndIntentLauncher
@@ -63,6 +64,21 @@ internal fun clearIndexedDrawerMemoryCache() {
     IndexedDrawerMemoryCache.clear()
 }
 
+internal fun rebuildAppGroupsWithDisplayNames(
+    baseGroups: List<AppLetterGroup<InstalledAppInfo>>,
+    appearances: Map<String, AppAppearanceOverride>,
+    bucketOf: (String) -> String
+): List<AppLetterGroup<InstalledAppInfo>> {
+    if (baseGroups.isEmpty() || appearances.values.none { it.displayName.isNotBlank() }) {
+        return baseGroups
+    }
+    val renamed = baseGroups.flatMap { it.apps }.map { app ->
+        appearances[app.packageName]?.displayName?.takeIf { it.isNotBlank() }
+            ?.let { app.copy(label = it) } ?: app
+    }
+    return groupAppsByLetter(renamed, { it.label }, bucketOf)
+}
+
 @Composable
 internal fun IndexedAppDrawer(isEditMode: Boolean, onRequestClose: () -> Unit) {
     val context = LocalContext.current
@@ -76,17 +92,25 @@ internal fun IndexedAppDrawer(isEditMode: Boolean, onRequestClose: () -> Unit) {
     }
     val environment = LocalAppMenuEnvironment.current
     val appearances = rememberAppAppearanceOverrides(environment?.actions)
-    var displayIndex by remember(indexedApps, appearances) {
-        mutableStateOf(
-            if (indexedApps.isEmpty() || appearances.values.none { it.displayName.isNotBlank() }) indexedApps
-            else {
-                val index = AlphabeticIndex<Any>(Locale.SIMPLIFIED_CHINESE).addLabels(Locale.ENGLISH).buildImmutableIndex()
-                val renamed = indexedApps.flatMap { it.apps }.map { app ->
-                    appearances[app.packageName]?.displayName?.takeIf { it.isNotBlank() }?.let { app.copy(label = it) } ?: app
+    val hasCustomNames = remember(appearances) { appearances.values.any { it.displayName.isNotBlank() } }
+    val displayIndex by produceState(
+        initialValue = indexedApps,
+        key1 = indexedApps,
+        key2 = appearances,
+        key3 = hasCustomNames
+    ) {
+        value = if (indexedApps.isEmpty() || !hasCustomNames) {
+            indexedApps
+        } else {
+            withContext(Dispatchers.Default) {
+                val index = AlphabeticIndex<Any>(Locale.SIMPLIFIED_CHINESE)
+                    .addLabels(Locale.ENGLISH)
+                    .buildImmutableIndex()
+                rebuildAppGroupsWithDisplayNames(indexedApps, appearances) {
+                    index.getBucket(index.getBucketIndex(it))?.label.orEmpty()
                 }
-                groupAppsByLetter(renamed, { it.label }, { index.getBucket(index.getBucketIndex(it))?.label.orEmpty() })
             }
-        )
+        }
     }
     var filter by remember { mutableStateOf("") }
     val normalizedFilter = remember(filter) { filter.trim() }

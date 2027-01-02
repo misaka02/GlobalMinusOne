@@ -123,7 +123,7 @@ internal fun NestedContainerContent(
     val dropCellRef = remember(container.id) { arrayOfNulls<Pair<Int, Int>>(1) }
     var quickMenuChildId by remember(container.id) { mutableStateOf<String?>(null) }
     var quickMenuSubView by remember(container.id) { mutableStateOf("") }
-    val childAnchorBounds = remember(container.id) { mutableMapOf<String, Rect>() }
+    val childAnchorBounds = remember(container.id) { mutableStateMapOf<String, Rect>() }
     val liveSourcePageId = resolveSourcePageId(state.pages, pageIndex, container.id)
     val livePageIndex = resolveLiveEffectivePageIndex(state.pages, liveSourcePageId, pageIndex, container.id)
     val containerAccessible = isLiveContainerAccessible(hasLayoutActions = true, effectivePageIndex = livePageIndex)
@@ -133,6 +133,7 @@ internal fun NestedContainerContent(
         uniqueChildren.mapTo(HashSet()) { it.id }
     }
     LaunchedEffect(state.layoutLocked, containerAccessible, quickMenuChildId, activeId, childIds) {
+        childAnchorBounds.keys.retainAll(childIds)
         val staleActive = activeId != null && activeId !in childIds
         val staleMenu = quickMenuChildId != null && quickMenuChildId !in childIds
         if (state.layoutLocked || !containerAccessible || staleActive) {
@@ -342,7 +343,7 @@ internal fun NestedContainerContent(
             .heightIn(max = viewportMaxHeight)
             .ownPanelScrollGestures(true, canScrollVertically = { dy -> if (dy < 0f) scroll.canScrollForward else scroll.canScrollBackward })
             .containerPanelScroll(scrollRoute, enabled = true)
-        Box(Modifier.fillMaxWidth().onGloballyPositioned { dragViewport.bounds = it.boundsInRoot() }.then(viewport)) {
+        Box(Modifier.fillMaxWidth().onGloballyPositioned { if (it.isAttached) dragViewport.bounds = it.boundsInRoot() }.then(viewport)) {
             val canScrollHorizontally = shouldEnableChildHorizontalScroll(grid, horizontalScroll.maxValue)
             Box(Modifier.fillMaxWidth().ownPanelScrollGestures(canScrollHorizontally,
                 axis = PanelGestureAxis.Horizontal).horizontalScroll(horizontalScroll, enabled = canScrollHorizontally)) {
@@ -509,7 +510,7 @@ internal fun NestedContainerContent(
                     ) {
                         Box(
                             Modifier.fillMaxSize()
-                                .onGloballyPositioned { childAnchorBounds[child.id] = it.boundsInRoot() }
+                                .onGloballyPositioned { if (it.isAttached) childAnchorBounds[child.id] = it.boundsInRoot() }
                                 .cardLongPressToEdit(
                                 key = Triple(container.id, child.id, editing),
                                 enabled = !state.layoutLocked && !editing && !appTarget && !child.type.isContainerType(),
@@ -565,19 +566,25 @@ internal fun NestedContainerContent(
                     pages = state.pages,
                     layoutLocked = state.layoutLocked,
                     onSaveRename = { nextName ->
-                        layoutActions.updateComponentByPageId(
+                        val saved = layoutActions.updateComponentByPageId(
                             sourcePageId = latestPageId.takeIf { it.isNotBlank() },
                             fallbackPageIndex = livePageIndex,
                             componentId = target.id
                         ) { it.copy(title = nextName) }
-                        quickMenuSubView = ""; quickMenuChildId = null
+                        if (saved) {
+                            quickMenuSubView = ""; quickMenuChildId = null
+                        } else {
+                            Toast.makeText(context, "重命名未保存，布局可能已锁定或目标已变化", Toast.LENGTH_SHORT).show()
+                        }
                     },
                     onConfirmTransfer = { targetPageId, targetContainerId ->
                         val saved = layoutActions.transferComponent(
                             latestPageId, target.id, targetPageId, targetContainerId, copy = quickMenuSubView != "move"
                         )
                         Toast.makeText(context, if (saved) "已保存到所选位置" else "布局已锁定或目标已失效", Toast.LENGTH_SHORT).show()
-                        quickMenuSubView = ""; quickMenuChildId = null
+                        if (saved) {
+                            quickMenuSubView = ""; quickMenuChildId = null
+                        }
                     },
                     onConfirmDelete = { runChildDestructive(CardDestructiveAction.DELETE) },
                     onConfirmClearChildren = { runChildDestructive(CardDestructiveAction.CLEAR_CHILDREN) },

@@ -42,6 +42,52 @@ import com.example.globalminusone.ui.panel.PanelAlertDialog
 
 internal typealias FileWindowCloseRequest = (allowed: () -> Unit, cancelled: () -> Unit) -> Unit
 
+@androidx.compose.runtime.Stable
+class FileWorkspaceCloseBridge {
+    private var nextToken = 0L
+    private var activeToken = 0L
+    private var boundHandler: (((() -> Unit)) -> Unit)? = null
+    internal var requestClose: (((() -> Unit)) -> Unit)? = null
+
+    internal fun bind(handler: (((() -> Unit)) -> Unit)): Long {
+        val token = ++nextToken
+        activeToken = token
+        boundHandler = handler
+        return token
+    }
+
+    internal fun unbind(token: Long) {
+        if (activeToken == token) {
+            activeToken = 0L
+            boundHandler = null
+        }
+    }
+
+    fun requestHostClose(onConfirmedClose: () -> Unit) {
+        val handler = boundHandler ?: requestClose
+        if (handler != null) handler(onConfirmedClose) else onConfirmedClose()
+    }
+}
+
+internal fun isFileWorkspaceBusy(transferBusy: Boolean, preparingTransfer: Boolean): Boolean =
+    transferBusy || preparingTransfer
+
+internal fun formatWorkspaceClipboardTargetLabel(targetPath: String?, access: DirectoryWriteAccess): String {
+    if (targetPath == null) return "另一侧尚未选择目标目录"
+    return when (access) {
+        DirectoryWriteAccess.CHECKING -> "$targetPath · 检测权限中"
+        DirectoryWriteAccess.WRITABLE -> targetPath
+        DirectoryWriteAccess.READ_ONLY -> "$targetPath · 只读"
+    }
+}
+
+internal fun canTriggerWorkspaceClipboardTransfer(
+    workspaceBusy: Boolean,
+    closeChecking: Boolean,
+    hasTarget: Boolean,
+    targetAccess: DirectoryWriteAccess
+): Boolean = !workspaceBusy && !closeChecking && (!hasTarget || targetAccess == DirectoryWriteAccess.WRITABLE)
+
 internal fun remainingTransferClipboard(
     clipboard: TransferClipboard,
     completedKeys: Set<String>
@@ -89,6 +135,7 @@ fun FileBrowserPanel(
     compact: Boolean = false,
     showCloseControl: Boolean = true,
     onCloseHandlerChanged: ((() -> Unit)?) -> Unit = {},
+    hostCloseBridge: FileWorkspaceCloseBridge? = null,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -117,17 +164,19 @@ fun FileBrowserPanel(
     var notice by remember { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var preparingTransfer by remember { mutableStateOf(false) }
+    val workspaceBusy = isFileWorkspaceBusy(busy, preparingTransfer)
     var progress by remember { mutableStateOf("") }
     var transferJob by remember { mutableStateOf<Job?>(null) }
+    var preflightJob by remember { mutableStateOf<Job?>(null) }
     fun activate(pane: Int) {
-        if (busy || preparingTransfer || closeCheckingPane != null || pane == active) return
+        if (workspaceBusy || closeCheckingPane != null || pane == active) return
         if (editing[active].value) {
             notice = "请先保存或关闭当前编辑页"
             closeHandlers[active]?.invoke()
         } else { active = pane; notice = null }
     }
     fun requestTransfer(from: Int, clip: TransferClipboard) {
-        if (busy || preparingTransfer || closeCheckingPane != null) return
+        if (workspaceBusy || closeCheckingPane != null) return
         val locked = editing.indexOfFirst { it.value }
         if (locked >= 0) {
             active = locked; notice = "请先保存或关闭当前编辑页"
@@ -145,7 +194,7 @@ fun FileBrowserPanel(
             notice = "请选择目标目录，源文件仍保留在${if (from == 0) "A" else "B"}"
         } else {
             preparingTransfer = true
-            scope.launch {
+            preflightJob = scope.launch {
                 try {
                     val writable = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                         manager.canWrite(target)
@@ -172,16 +221,16 @@ fun FileBrowserPanel(
             }
         }
     }
-    val closeWorkspace by rememberUpdatedState<() -> Unit>({
-        if (!busy && closeCheckingPane == null) {
+    val requestCloseWorkspace by rememberUpdatedState<(() -> Unit) -> Unit>({ onApproved ->
+        if (!workspaceBusy && closeCheckingPane == null) {
             val token = closeSequence.begin()
             if (token != null) {
-                // Each pane settles once; cancelled/disposed attempts cannot reach onDismiss.
+                // Each pane settles once; cancelled/disposed attempts cannot reach onApproved.
                 fun closeAfterPane(pane: Int) {
                     if (!closeSequence.isPending(token, pane)) return
-                    if (busy) { closeSequence.cancel(token); closeCheckingPane = null; return }
+                    if (workspaceBusy) { closeSequence.cancel(token); closeCheckingPane = null; return }
                     if (pane == windowCloseHandlers.size) {
-                        closeSequence.cancel(token); closeCheckingPane = null; onDismiss()
+                        closeSequence.cancel(token); closeCheckingPane = null; onApproved()
                     } else {
                         closeCheckingPane = pane
                         active = pane
@@ -201,11 +250,27 @@ fun FileBrowserPanel(
             }
         }
     })
+    val latestDismiss by rememberUpdatedState(onDismiss)
+    val latestCloseHandlerChanged by rememberUpdatedState(onCloseHandlerChanged)
     DisposableEffect(Unit) {
-        onCloseHandlerChanged { closeWorkspace() }
-        onDispose { closeSequence.dispose(); onCloseHandlerChanged(null) }
+        latestCloseHandlerChanged { requestCloseWorkspace { latestDismiss() } }
+        onDispose { closeSequence.dispose(); latestCloseHandlerChanged(null) }
     }
-    LaunchedEffect(expanded) { if (!expanded) { closeSequence.invalidate(); closeCheckingPane = null; confirmation = null; transferJob?.cancel() } }
+    DisposableEffect(hostCloseBridge) {
+        val token = hostCloseBridge?.bind { onApproved -> requestCloseWorkspace(onApproved) }
+        onDispose {
+            if (hostCloseBridge != null && token != null) hostCloseBridge.unbind(token)
+        }
+    }
+    LaunchedEffect(expanded) {
+        if (!expanded) {
+            closeSequence.invalidate()
+            closeCheckingPane = null
+            confirmation = null
+            preflightJob?.cancel()
+            transferJob?.cancel()
+        }
+    }
     // Copy/cut from the existing file-management page participates in the same workspace clipboard.
     LaunchedEffect(clipboard.value) {
         clipboard.value?.let { clip ->
@@ -221,7 +286,7 @@ fun FileBrowserPanel(
         val wide = maxWidth >= 640.dp
         val shortPaneLabels = fileBrowserNarrowChrome(maxWidth.value, LocalDensity.current.fontScale)
         val activateOnDown by rememberUpdatedState<(Int) -> Unit>({ pane ->
-            if (wide && !busy && active != pane && !editing[active].value) activate(pane)
+            if (wide && !workspaceBusy && active != pane && !editing[active].value) activate(pane)
         })
         Column(Modifier.fillMaxSize()) {
             if (!(compact && !wide && !showCloseControl && previewing[active].value)) Surface(
@@ -246,7 +311,7 @@ fun FileBrowserPanel(
                                 val paneTitle = stacks[pane].value.lastOrNull()?.title ?: "常用主页"
                                 Surface(
                                     onClick = { activate(pane) },
-                                    enabled = !busy && closeCheckingPane == null,
+                                    enabled = !workspaceBusy && closeCheckingPane == null,
                                     shape = RoundedCornerShape(8.dp),
                                     color = if (isPaneActive) tokens.segActive else androidx.compose.ui.graphics.Color.Transparent,
                                     shadowElevation = if (isPaneActive && !tokens.isDark) 1.dp else 0.dp,
@@ -291,8 +356,8 @@ fun FileBrowserPanel(
                                 }
                             }
                         }
-                        val canSyncOther = !busy && closeCheckingPane == null && stacks[active].value.isNotEmpty() && !editing[1 - active].value
-                        val canSwapBoth = !busy && closeCheckingPane == null && !editing[0].value && !editing[1].value &&
+                        val canSyncOther = !workspaceBusy && closeCheckingPane == null && stacks[active].value.isNotEmpty() && !editing[1 - active].value
+                        val canSwapBoth = !workspaceBusy && closeCheckingPane == null && !editing[0].value && !editing[1].value &&
                             (stacks[0].value.isNotEmpty() || stacks[1].value.isNotEmpty())
                         IconButton(
                             onClick = {
@@ -335,7 +400,11 @@ fun FileBrowserPanel(
                             )
                         }
                         if (showCloseControl) {
-                            IconButton(onClick = { closeWorkspace() }, modifier = Modifier.size(34.dp)) {
+                            IconButton(
+                                onClick = { requestCloseWorkspace(onDismiss) },
+                                enabled = !workspaceBusy && closeCheckingPane == null,
+                                modifier = Modifier.size(34.dp)
+                            ) {
                                 Icon(Icons.Close, "关闭文件管理", Modifier.size(18.dp))
                             }
                         }
@@ -345,15 +414,48 @@ fun FileBrowserPanel(
             }
             clipboard.value?.let { clip ->
                 val target = stacks[1 - sourcePane].value.lastOrNull()
-                val targetWritable by produceState(false, target?.key, refresh, expanded, rootStatus) {
-                    value = expanded && kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { target?.let { manager.canWrite(it) } == true }
+                val targetWriteAccess by produceState(DirectoryWriteAccess.CHECKING, target?.key, refresh, expanded, rootStatus) {
+                    if (target == null) {
+                        value = DirectoryWriteAccess.READ_ONLY
+                    } else if (!expanded) {
+                        value = DirectoryWriteAccess.CHECKING
+                    } else {
+                        value = DirectoryWriteAccess.CHECKING
+                        val writable = runCatchingCancellable {
+                            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { manager.canWrite(target) }
+                        }.onFailure { err ->
+                            AppRuntimeLogStore.warn(
+                                RuntimeLogCategory.FILE,
+                                "CLIPBOARD_TARGET_WRITE_CHECK_FAIL",
+                                err.message.orEmpty().take(100)
+                            )
+                        }.getOrDefault(false)
+                        value = if (writable) DirectoryWriteAccess.WRITABLE else DirectoryWriteAccess.READ_ONLY
+                    }
                 }
+                val canTransfer = canTriggerWorkspaceClipboardTransfer(
+                    workspaceBusy = workspaceBusy,
+                    closeChecking = closeCheckingPane != null,
+                    hasTarget = target != null,
+                    targetAccess = targetWriteAccess
+                )
                 Column(Modifier.fillMaxWidth().background(palette.accent.copy(alpha = .06f)).padding(start = 12.dp, end = 4.dp)) {
                     Text(fileWorkspaceClipboardTitle(sourcePane, clip.entries.size, clip.move), fontSize = 12.sp, fontWeight = FontWeight.Medium, color = palette.textPrimary)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(target?.let { fileWorkspacePath(it) + if (targetWritable) "" else " · 只读" } ?: "另一侧尚未选择目标目录", Modifier.weight(1f), fontSize = 11.sp, color = palette.textSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        TextButton(onClick = { requestTransfer(sourcePane, clip) }, enabled = !busy && (target == null || targetWritable)) { Text(if (target == null) "选择目标" else if (clip.move) "移动到${if (sourcePane == 0) "B" else "A"}" else "复制到${if (sourcePane == 0) "B" else "A"}", fontSize = 12.sp) }
-                        IconButton(onClick = { clipboard.value = null }, enabled = !busy) { Icon(Icons.Close, "取消传输选择", Modifier.size(18.dp)) }
+                        Text(
+                            formatWorkspaceClipboardTargetLabel(target?.let(::fileWorkspacePath), targetWriteAccess),
+                            Modifier.weight(1f),
+                            fontSize = 11.sp,
+                            color = palette.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        TextButton(onClick = { requestTransfer(sourcePane, clip) }, enabled = canTransfer) {
+                            Text(if (target == null) "选择目标" else if (clip.move) "移动到${if (sourcePane == 0) "B" else "A"}" else "复制到${if (sourcePane == 0) "B" else "A"}", fontSize = 12.sp)
+                        }
+                        IconButton(onClick = { clipboard.value = null }, enabled = !workspaceBusy && closeCheckingPane == null) {
+                            Icon(Icons.Close, "取消传输选择", Modifier.size(18.dp))
+                        }
                     }
                 }
             }
@@ -383,7 +485,7 @@ fun FileBrowserPanel(
                                 }
                             }) {
                             FileBrowserPane(repository, if (pane == 0) initialFile else null, compact = compact || wide, showCloseControl = false,
-                                paneId = pane, paneActive = active == pane, paneVisible = visible, workspaceBusy = busy,
+                                paneId = pane, paneActive = active == pane, paneVisible = visible, workspaceBusy = workspaceBusy,
                                 sharedClipboard = clipboard, workspaceRefresh = refresh, receipt = receipt,
                                 requestedStack = requestedStacks[pane].value, requestVersion = requestVersions[pane].intValue,
                                 onStackChanged = { stacks[pane].value = it }, onEditingChanged = { editing[pane].value = it },
@@ -395,7 +497,7 @@ fun FileBrowserPanel(
                                         closeSequence.invalidate(); closeCheckingPane = null
                                     }
                                     windowCloseHandlers[pane] = handler
-                                }, onDismiss = onDismiss)
+                                }, onDismiss = { requestCloseWorkspace(onDismiss) })
                             if ((closeCheckingPane != null && closeCheckingPane != pane) ||
                                 (wide && active != pane && editing[active].value)) {
                                 Box(Modifier.matchParentSize().background(palette.cardBackground.copy(alpha = .08f))
@@ -412,7 +514,7 @@ fun FileBrowserPanel(
         }
     }
     confirmation?.let { plan ->
-        PanelAlertDialog(onDismissRequest = { confirmation = null },
+        PanelAlertDialog(onDismissRequest = { if (!workspaceBusy) confirmation = null },
             title = { Text("${if (plan.clipboard.move) "移动" else "复制"} ${plan.clipboard.entries.size} 项") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -420,9 +522,9 @@ fun FileBrowserPanel(
                     Text("目标 ${if (plan.targetPane == 0) "A" else "B"}：${fileWorkspacePath(plan.destination)}", fontWeight = FontWeight.Medium)
                     Text("同名文件不会覆盖。${if (plan.clipboard.move) "成功复制后才删除源文件。" else ""}", fontSize = 12.sp)
                 }
-            }, dismissButton = { TextButton(onClick = { confirmation = null }) { Text("取消") } },
-            confirmButton = { TextButton(onClick = {
-                if (busy) return@TextButton
+            }, dismissButton = { TextButton(onClick = { confirmation = null }, enabled = !workspaceBusy) { Text("取消") } },
+            confirmButton = { TextButton(enabled = !workspaceBusy, onClick = {
+                if (workspaceBusy) return@TextButton
                 confirmation = null; busy = true
                 transferJob = scope.launch {
                     val completed = linkedSetOf<String>()

@@ -28,15 +28,54 @@ import com.example.globalminusone.data.style.GmoMetricsDp
 import com.example.globalminusone.system.ai.AiCaptureReturnTarget
 import com.example.globalminusone.theme.GlobalMinusOneTheme
 import com.example.globalminusone.ui.panel.agent.AgentChatCallbacks
+import com.example.globalminusone.ui.panel.agent.AgentHostCloseBridge
 import com.example.globalminusone.ui.panel.agent.SelfAgentChatPanel
 import com.example.globalminusone.ui.panel.agent.rememberAgentPanelPodLauncher
 import com.example.globalminusone.ui.panel.cards.CardColorPalette
 import com.example.globalminusone.ui.panel.cards.LocalCardColors
 import com.example.globalminusone.ui.panel.file.FileBrowserPanel
+import com.example.globalminusone.ui.panel.file.FileWorkspaceCloseBridge
 import com.example.globalminusone.ui.panel.gesture.ownPanelScrollGestures
 import com.example.globalminusone.ui.panel.tools.AppUsageDetailPod
 import com.example.globalminusone.ui.panel.tools.LiveSystemMonitorPod
 import com.example.globalminusone.ui.shared.GmoHairlineDivider
+
+@androidx.compose.runtime.Stable
+internal class StandaloneToolCloseCoordinator {
+    var activeKind: SubPanelKind? = null
+    val aiHostCloseBridge: AgentHostCloseBridge = AgentHostCloseBridge()
+    val fileHostCloseBridge: FileWorkspaceCloseBridge = FileWorkspaceCloseBridge()
+
+    fun requestClose(kind: SubPanelKind?, onConfirmedClose: () -> Unit) {
+        if (kind == null) {
+            onConfirmedClose()
+            return
+        }
+        dispatchStandaloneToolHostClose(
+            kind = kind,
+            aiHostCloseBridge = aiHostCloseBridge,
+            fileHostCloseBridge = fileHostCloseBridge,
+            onConfirmedClose = onConfirmedClose
+        )
+    }
+
+    fun requestCloseActive(onConfirmedClose: () -> Unit) {
+        requestClose(activeKind, onConfirmedClose)
+    }
+}
+
+internal fun dispatchStandaloneToolHostClose(
+    kind: SubPanelKind,
+    aiHostCloseBridge: AgentHostCloseBridge?,
+    fileHostCloseBridge: FileWorkspaceCloseBridge?,
+    onConfirmedClose: () -> Unit
+) {
+    when (kind) {
+        SubPanelKind.AI_AGENT -> aiHostCloseBridge?.requestHostClose(onConfirmedClose) ?: onConfirmedClose()
+        SubPanelKind.FILE_MANAGER -> fileHostCloseBridge?.requestHostClose(onConfirmedClose) ?: onConfirmedClose()
+        else -> onConfirmedClose()
+    }
+}
 
 /** Renders standalone full-width File Manager, Browser, Live Monitor, or App Usage inside a sub-panel. */
 @Composable
@@ -48,7 +87,8 @@ internal fun StandaloneToolSubPanel(
     onHostInputAllow: (Boolean) -> Unit,
     onPopOutFloating: () -> Unit,
     onExitSubPanel: () -> Unit,
-    onRequestClose: () -> Unit = onExitSubPanel
+    onRequestClose: () -> Unit = onExitSubPanel,
+    closeCoordinator: StandaloneToolCloseCoordinator = remember { StandaloneToolCloseCoordinator() }
 ) {
     val basePalette = LocalPanelPalette.current
     val darkChrome = if (kind == SubPanelKind.BROWSER) browserSession.nightMode else basePalette.isDark
@@ -67,6 +107,17 @@ internal fun StandaloneToolSubPanel(
             accent = tokens.accent
         )
     }
+    val aiHostCloseBridge = closeCoordinator.aiHostCloseBridge
+    val fileHostCloseBridge = closeCoordinator.fileHostCloseBridge
+    val guardedExitSubPanel: () -> Unit = {
+        closeCoordinator.requestClose(kind, onExitSubPanel)
+    }
+    val guardedPopOutFloating: () -> Unit = {
+        closeCoordinator.requestClose(kind, onPopOutFloating)
+    }
+    val guardedRequestClose: () -> Unit = {
+        closeCoordinator.requestClose(kind, onRequestClose)
+    }
     GlobalMinusOneTheme(darkTheme = darkChrome) {
         CompositionLocalProvider(
             LocalPanelPalette provides effectivePalette,
@@ -80,7 +131,7 @@ internal fun StandaloneToolSubPanel(
                 border = if (tokens.isDark) null else BorderStroke(0.5.dp, tokens.cardBorder)
             ) {
                 Column(Modifier.fillMaxSize()) {
-                    StandaloneToolSubPanelHeader(kind, effectivePalette, onPopOutFloating, onExitSubPanel)
+                    StandaloneToolSubPanelHeader(kind, effectivePalette, guardedPopOutFloating, guardedExitSubPanel)
                     GmoHairlineDivider()
                     Box(Modifier.fillMaxWidth().weight(1f)) {
                         when (kind) {
@@ -96,9 +147,17 @@ internal fun StandaloneToolSubPanel(
                                 SelfAgentChatPanel(
                                     repository = repository,
                                     returnTarget = AiCaptureReturnTarget.PANEL_SUB_AI,
+                                    hostCloseBridge = aiHostCloseBridge,
+                                    hostVisible = isPanelOpen,
                                     callbacks = AgentChatCallbacks(
-                                        onOpenPanelPod = rememberAgentPanelPodLauncher(repository, onRequestClose),
-                                        onBeforeCaptureLaunch = onRequestClose
+                                        onOpenPanelPod = rememberAgentPanelPodLauncher(
+                                            repository = repository,
+                                            onClosePanel = guardedRequestClose,
+                                            onBeforeOpenGate = { onApproved, onRejected ->
+                                                aiHostCloseBridge.requestHostClose(onApproved, onRejected)
+                                            }
+                                        ),
+                                        onBeforeCaptureLaunch = guardedRequestClose
                                     )
                                 )
                             }
@@ -106,6 +165,7 @@ internal fun StandaloneToolSubPanel(
                                 repository,
                                 compact = false,
                                 showCloseControl = false,
+                                hostCloseBridge = fileHostCloseBridge,
                                 onDismiss = onExitSubPanel
                             )
                             SubPanelKind.CARDS -> {

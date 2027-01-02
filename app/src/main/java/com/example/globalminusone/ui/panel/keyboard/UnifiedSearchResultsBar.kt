@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -58,6 +58,7 @@ import com.example.globalminusone.service.OverlayService
 import com.example.globalminusone.system.AppAndIntentLauncher
 import com.example.globalminusone.ui.AppIcons as Icons
 import com.example.globalminusone.ui.PlatformPinyinProvider
+import com.example.globalminusone.ui.panel.gesture.buildUniqueLazyKeys
 import com.example.globalminusone.ui.collectStateSlice
 import com.example.globalminusone.ui.panel.LocalPanelActions
 import com.example.globalminusone.ui.panel.PanelActions
@@ -372,6 +373,7 @@ internal fun UnifiedSearchResultsStrip(
     onSelect: (UnifiedSearchSourceItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val itemKeys = remember(extraResults) { buildUniqueLazyKeys(extraResults) { it.id } }
     LazyRow(
         modifier = modifier
             .fillMaxWidth()
@@ -382,7 +384,7 @@ internal fun UnifiedSearchResultsStrip(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        items(items = extraResults, key = { it.id }) { entry ->
+        itemsIndexed(items = extraResults, key = { idx, _ -> itemKeys[idx] }) { _, entry ->
             Row(
                 modifier = Modifier
                     .height(30.dp)

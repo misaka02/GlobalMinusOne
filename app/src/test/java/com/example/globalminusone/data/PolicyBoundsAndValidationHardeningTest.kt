@@ -115,12 +115,12 @@ class PolicyBoundsAndValidationHardeningTest {
 
     @Test
     fun triggerSpotSyncPreservesPosXWhenDisablingSnapAndHandlesNaNAndInfinity() {
-        val initialBall = SuspensionBallConfig(snapToEdge = true, posXPercent = 0.98f, posYPercent = 0.50f)
+        val initialBall = SuspensionBallConfig(snapToEdge = true, posXPercent = 1.0f, posYPercent = 0.50f)
         val primarySpot = TriggerSpotConfig(
             id = PRIMARY_BALL_SPOT_ID,
             spotType = TriggerSpotType.FLOATING_BALL,
             ballAutoSnap = true,
-            ballPosXPercent = 0.98f,
+            ballPosXPercent = 1.0f,
             ballPosYPercent = 0.50f
         )
         val state = GlobalMinusOneState(
@@ -137,7 +137,7 @@ class PolicyBoundsAndValidationHardeningTest {
         assertEquals(0.25f, unsnappedSpots.single().ballPosYPercent, 1e-4f)
         assertFalse(unsnappedSpots.single().ballAutoSnap)
 
-        // Turning snap ON while moving posX to left half must snap to 0.02f instead of stale 0.98f.
+        // Turning snap ON while moving posX to left half must snap to 0.0f instead of stale 1.0f.
         val unsnappedState = state.copy(
             suspensionBallConfig = initialBall.copy(snapToEdge = false, posXPercent = 0.80f),
             triggerSpots = listOf(primarySpot.copy(ballAutoSnap = false, ballPosXPercent = 0.80f))
@@ -146,7 +146,7 @@ class PolicyBoundsAndValidationHardeningTest {
             unsnappedState,
             unsnappedState.suspensionBallConfig.copy(snapToEdge = true, posXPercent = 0.20f)
         )
-        assertEquals(0.02f, snappedLeftSpots.single().ballPosXPercent, 1e-4f)
+        assertEquals(0.0f, snappedLeftSpots.single().ballPosXPercent, 1e-4f)
 
         // NaN, Infinity, and out-of-range values must never leak through.
         val dirtyState = applySuspensionBallConfigUpdate(unsnappedState) {
@@ -159,13 +159,13 @@ class PolicyBoundsAndValidationHardeningTest {
         }
         assertTrue(dirtyState.suspensionBallConfig.alpha.isFinite())
         assertTrue(dirtyState.suspensionBallConfig.alpha in 0.15f..1f)
-        assertTrue(dirtyState.suspensionBallConfig.posXPercent in 0.02f..0.98f)
-        assertTrue(dirtyState.suspensionBallConfig.posYPercent in 0.02f..0.98f)
+        assertTrue(dirtyState.suspensionBallConfig.posXPercent in 0.0f..1.0f)
+        assertTrue(dirtyState.suspensionBallConfig.posYPercent in 0.0f..1.0f)
         assertEquals(44, dirtyState.suspensionBallConfig.radiusDp)
         val syncedSpot = dirtyState.triggerSpots.single()
         assertTrue(syncedSpot.ballAlpha.isFinite() && syncedSpot.ballAlpha in 0.15f..1f)
-        assertTrue(syncedSpot.ballPosXPercent.isFinite() && syncedSpot.ballPosXPercent in 0.02f..0.98f)
-        assertTrue(syncedSpot.ballPosYPercent.isFinite() && syncedSpot.ballPosYPercent in 0.02f..0.98f)
+        assertTrue(syncedSpot.ballPosXPercent.isFinite() && syncedSpot.ballPosXPercent in 0.0f..1.0f)
+        assertTrue(syncedSpot.ballPosYPercent.isFinite() && syncedSpot.ballPosYPercent in 0.0f..1.0f)
 
         // TriggerSpotPolicy + TriggerModeProfilePolicy conversions also sanitize NaN/Infinity.
         val nanSpot = primarySpot.copy(
@@ -178,8 +178,8 @@ class PolicyBoundsAndValidationHardeningTest {
         assertTrue(convertedTrigger.touchAlpha.isFinite() && convertedTrigger.touchAlpha in 0.05f..1f)
         val convertedBall = spotToSuspensionBallConfig(nanSpot, SuspensionBallConfig())
         assertTrue(convertedBall.alpha.isFinite() && convertedBall.alpha in 0.15f..1f)
-        assertTrue(convertedBall.posXPercent.isFinite() && convertedBall.posXPercent in 0.02f..0.98f)
-        assertTrue(convertedBall.posYPercent.isFinite() && convertedBall.posYPercent in 0.02f..0.98f)
+        assertTrue(convertedBall.posXPercent.isFinite() && convertedBall.posXPercent in 0.0f..1.0f)
+        assertTrue(convertedBall.posYPercent.isFinite() && convertedBall.posYPercent in 0.0f..1.0f)
         assertEquals(PanelAnchor.RIGHT, resolveSpotOpenAnchor(nanSpot))
         assertEquals(PanelAnchor.RIGHT, TriggerModeProfilePolicy.resolveBallOpenAnchor(SuspensionBallConfig(posXPercent = Float.NaN)))
         val normalizedTrigger = TriggerModeProfilePolicy.normalizeTriggerConfig(TriggerConfig(touchAlpha = Float.NaN))

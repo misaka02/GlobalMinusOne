@@ -254,9 +254,9 @@ data class SuspensionBallConfig(
     val autoFadeSeconds: Int = 3,
     @SettingMeta("ball", "无障碍模拟鼠标", "拖控屏幕虚拟光标点击/滑动", 'B', permission = "无障碍")
     val mouseMode: Boolean = false,
-    @SettingMeta("ball", "悬浮球水平位置比", "屏幕宽度百分比坐标", 'F', 0.02f, 0.98f)
+    @SettingMeta("ball", "悬浮球水平位置比", "屏幕宽度百分比坐标", 'F', 0.0f, 1.0f)
     val posXPercent: Float = 0.92f,
-    @SettingMeta("ball", "悬浮球垂直位置比", "屏幕高度百分比坐标", 'F', 0.02f, 0.98f)
+    @SettingMeta("ball", "悬浮球垂直位置比", "屏幕高度百分比坐标", 'F', 0.0f, 1.0f)
     val posYPercent: Float = 0.65f,
     @SettingMeta("ball", "悬浮球单击动作", "悬浮球单击执行动作", 'E', enumCode = "GA")
     val singleTapAction: GestureAction = GestureAction.LEFT_OPEN_NOS,

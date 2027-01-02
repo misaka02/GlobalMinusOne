@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -34,7 +33,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.globalminusone.data.MinusOneRepository
-import com.example.globalminusone.data.backup.CloudDownloadPreview
+import com.example.globalminusone.data.backup.CloudAuthWriteOutcome
 import com.example.globalminusone.data.backup.CloudRemoteFileEntry
 import com.example.globalminusone.data.backup.GitHubAuthStore
 import com.example.globalminusone.data.backup.GitHubCommitEntry
@@ -44,6 +43,8 @@ import com.example.globalminusone.data.backup.GitHubUploadOutcome
 import com.example.globalminusone.data.backup.PendingGitHubDeviceSession
 import com.example.globalminusone.data.backup.finishGitHubDeviceLogin
 import com.example.globalminusone.data.backup.pollGitHubDeviceFlow
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.state.RestoreGuardSlice
 import com.example.globalminusone.ui.collectStateSlice
 import kotlinx.coroutines.CoroutineScope
@@ -93,6 +94,7 @@ private class GitHubSyncUiController(
     }
 
     fun cancelDeviceFlow(clearPersisted: Boolean = true, clearUiSession: Boolean = true) {
+        if (clearPersisted) GitHubAuthStore.invalidateAuthEpoch()
         stopPollingLocked()
         if (clearUiSession) activeDeviceSession = null
         if (clearPersisted) {
@@ -105,6 +107,7 @@ private class GitHubSyncUiController(
     }
 
     private suspend fun cancelDeviceFlowAndClearPersisted() {
+        GitHubAuthStore.invalidateAuthEpoch()
         stopPollingLocked()
         activeDeviceSession = null
         val pendingClear = clearSessionJob
@@ -133,6 +136,7 @@ private class GitHubSyncUiController(
         if (pollJob?.isActive == true && !immediate) return
         stopPollingLocked()
         val seq = deviceFlowSeq
+        val authEpoch = GitHubAuthStore.currentAuthEpoch()
         val cid = GitHubAuthStore.builtInClientId()
         if (cid.isBlank()) return
         pollJob = scope.launch {
@@ -140,13 +144,35 @@ private class GitHubSyncUiController(
                 session = session,
                 immediateFirstPoll = immediate,
                 pollFn = { devCode, iv -> GitHubSyncClient.pollDeviceAccessToken(cid, devCode, iv) },
-                onAuthorized = { token -> finishGitHubDeviceLogin(context, token) }
+                onAuthorized = { token ->
+                    finishGitHubDeviceLogin(
+                        context = context,
+                        accessToken = token,
+                        expectedEpoch = authEpoch,
+                        isStillCurrent = { seq == deviceFlowSeq && authEpoch == GitHubAuthStore.currentAuthEpoch() }
+                    )
+                }
             )
             if (seq != deviceFlowSeq) return@launch
             activeDeviceSession = null; pollJob = null
             withContext(Dispatchers.IO) { GitHubAuthStore.clearPendingDeviceSession(context) }
             reload(); message = res
         }
+    }
+
+    fun clearConflict() {
+        conflictMessage = null
+        conflictRequest = null
+        conflictPath = null
+    }
+
+    fun openUploadDialogFromConflict() = launchBusy {
+        fetchRemoteFiles()
+            .onSuccess {
+                clearConflict()
+                uploadFiles = it
+            }
+            .onFailure { message = it.message ?: "读取 $providerLabel 云端配置列表失败" }
     }
 
     override suspend fun fetchRemoteFiles(): Result<List<CloudRemoteFileEntry>> = client.listFiles()
@@ -166,14 +192,15 @@ private class GitHubSyncUiController(
     }
 
     fun confirmUpload(req: CloudUploadRequest, forceOverwrite: Boolean) {
+        val cfgSnapshot = config
         val targetPath = req.targetEntry?.remoteId ?: client.resolvePathForFileName(req.fileName)
         val expectedSha = if (req.overwrite) req.targetEntry?.validator.orEmpty() else ""
-        launchIo(onDone = { res ->
+        launchIo(onDone = { (res, refreshedConfig) ->
             res.onSuccess { outcome ->
                 when (outcome) {
                     is GitHubUploadOutcome.Success -> {
-                        uploadFiles = null; conflictMessage = null; conflictRequest = null; conflictPath = null
-                        config = GitHubAuthStore.load(context)
+                        uploadFiles = null; clearConflict()
+                        if (refreshedConfig != null) config = refreshedConfig
                         message = "已加密上传至 GitHub 私有库：${outcome.summary}"
                     }
                     is GitHubUploadOutcome.Conflict -> {
@@ -183,17 +210,26 @@ private class GitHubSyncUiController(
                 }
             }.onFailure { message = it.message ?: "GitHub 上传失败" }
         }) {
-            GitHubSyncClient.uploadEncryptedSnapshotBlocking(
-                context, repository, config, forceOverwrite, targetPath, req.overwrite, expectedSha
+            val result = GitHubSyncClient.uploadEncryptedSnapshotBlocking(
+                context, repository, cfgSnapshot, forceOverwrite, targetPath, req.overwrite, expectedSha
             )
+            val refreshed = if (result.getOrNull() is GitHubUploadOutcome.Success) {
+                GitHubAuthStore.load(context)
+            } else {
+                null
+            }
+            result to refreshed
         }
     }
 
-    fun download(refSha: String? = null, targetPath: String? = null) = launchIo(onDone = { res ->
-        res.onSuccess {
-            browseFiles = null; historyList = null; pendingPreview = it
-        }.onFailure { message = it.message ?: "GitHub 拉取失败" }
-    }) { GitHubSyncClient.downloadAndPreviewSnapshotBlocking(config, refSha, targetPath) }
+    fun download(refSha: String? = null, targetPath: String? = null) {
+        val cfgSnapshot = config
+        launchIo(onDone = { res ->
+            res.onSuccess {
+                browseFiles = null; historyList = null; clearConflict(); pendingPreview = it
+            }.onFailure { message = it.message ?: "GitHub 拉取失败" }
+        }) { GitHubSyncClient.downloadAndPreviewSnapshotBlocking(cfgSnapshot, refSha, targetPath) }
+    }
 
     fun loadHistory(targetPath: String? = null) = launchBusy {
         val resolved = targetPath ?: config.snapshotPath
@@ -238,26 +274,35 @@ private class GitHubSyncUiController(
             return
         }
         val normalizedPath = validation.normalizedSnapshotPath
-        launchIo(onDone = { ok ->
-            if (ok == true) {
-                config = GitHubAuthStore.load(context); showConfigDialog = false
+        launchIo(onDone = { (ok, refreshedConfig) ->
+            if (ok && refreshedConfig != null) {
+                config = refreshedConfig
+                showConfigDialog = false
                 message = "GitHub 同步配置与加密口令已安全保存"
             } else {
                 message = "GitHub 配置保存失败，请检查系统密钥库状态"
             }
-        }) { GitHubAuthStore.saveSettings(context, repo.trim(), normalizedPath, phrase) }
+        }) {
+            val saved = GitHubAuthStore.saveSettings(context, repo.trim(), normalizedPath, phrase)
+            val refreshed = if (saved) GitHubAuthStore.load(context) else null
+            saved to refreshed
+        }
     }
 
     fun connectPat(pat: String) = launchBusy {
         cancelDeviceFlowAndClearPersisted()
+        val expectedEpoch = GitHubAuthStore.currentAuthEpoch()
         val msg = withContext(Dispatchers.IO) {
             com.example.globalminusone.core.async.runCatchingCancellable {
                 GitHubSyncClient.fetchAuthenticatedLoginBlocking(pat)
             }.fold(
                 onFailure = { it.message ?: "GitHub 令牌校验失败" },
                 onSuccess = { login ->
-                    if (GitHubAuthStore.saveAuth(context, pat, login)) "已成功连接 GitHub 账号 @$login"
-                    else "GitHub 令牌加密保存失败，请检查系统密钥库状态"
+                    when (GitHubAuthStore.saveAuthIfEpochMatches(context, pat, login, expectedEpoch)) {
+                        CloudAuthWriteOutcome.SAVED -> "已成功连接 GitHub 账号 @$login"
+                        CloudAuthWriteOutcome.STALE_EPOCH -> "GitHub 授权状态已变更，已放弃写入旧令牌"
+                        CloudAuthWriteOutcome.FAILED -> "GitHub 令牌加密保存失败，请检查系统密钥库状态"
+                    }
                 }
             )
         }
@@ -267,10 +312,15 @@ private class GitHubSyncUiController(
 
     fun disconnect() = launchBusy {
         cancelDeviceFlowAndClearPersisted()
-        withContext(Dispatchers.IO) { GitHubAuthStore.clearAuth(context) }
+        val cleared = withContext(Dispatchers.IO) { GitHubAuthStore.clearAuth(context) }
         config = withContext(Dispatchers.IO) { GitHubAuthStore.load(context) }
-        showConfigDialog = false
-        message = "已清除本机 GitHub 登录令牌"
+        if (cleared) {
+            showConfigDialog = false
+            message = "已清除本机 GitHub 登录令牌"
+        } else {
+            AppRuntimeLogStore.warn(RuntimeLogCategory.BACKUP, "GITHUB_CLEAR_AUTH_FAIL", "清除 GitHub 令牌返回失败")
+            message = "清除本机 GitHub 登录令牌失败，请检查存储或密钥库状态"
+        }
     }
 }
 
@@ -353,9 +403,9 @@ private fun GitHubSyncOverviewBlock(ctrl: GitHubSyncUiController, restoreGuard: 
 private fun GitHubConfigDialog(ctrl: GitHubSyncUiController) {
     val initial = ctrl.config
     val hasBuiltIn = remember { GitHubAuthStore.builtInClientId().isNotBlank() }
-    var repoName by remember(initial.repoName) { mutableStateOf(initial.repoName) }
-    var snapshotPath by remember(initial.snapshotPath) { mutableStateOf(initial.snapshotPath) }
-    var passphrase by remember(initial.encryptionPassphrase) { mutableStateOf(initial.encryptionPassphrase) }
+    var repoName by remember { mutableStateOf(initial.repoName) }
+    var snapshotPath by remember { mutableStateOf(initial.snapshotPath) }
+    var passphrase by remember { mutableStateOf(initial.encryptionPassphrase) }
     var showPatBox by remember { mutableStateOf(!hasBuiltIn) }
     var patInput by remember { mutableStateOf("") }
     var confirmDisconnect by remember { mutableStateOf(false) }
@@ -376,7 +426,7 @@ private fun GitHubConfigDialog(ctrl: GitHubSyncUiController) {
                     attemptedSubmit = true
                     if (validation.canSave) ctrl.saveSettings(repoName, snapshotPath, passphrase)
                 },
-                enabled = !ctrl.busy && validation.canSave,
+                enabled = !ctrl.busy,
                 style = SYNC_BTN_FILLED
             )
         }
@@ -476,38 +526,67 @@ private fun ColumnScope.GitHubPatSection(
     }
 }
 
-@NonRestartableComposable
 @Composable
 private fun GitHubExtraDialogs(ctrl: GitHubSyncUiController) {
+    GitHubConflictDialogHost(ctrl)
+    GitHubHistoryDialogHost(ctrl)
+}
+
+@Composable
+private fun GitHubConflictDialogHost(ctrl: GitHubSyncUiController) {
+    var pendingForceOverwriteReq by remember { mutableStateOf<CloudUploadRequest?>(null) }
     ctrl.conflictMessage?.let { text ->
         val req = ctrl.conflictRequest
         val path = ctrl.conflictPath
         WorkspaceDialogFrame(
             title = "检测到远端文件冲突",
-            onDismiss = { if (!ctrl.busy) ctrl.conflictMessage = null },
+            onDismiss = {
+                if (!ctrl.busy) {
+                    pendingForceOverwriteReq = null
+                    ctrl.clearConflict()
+                }
+            },
             dismissOnClickOutside = !ctrl.busy,
             scrollableContent = true,
             dismissButton = {
                 SyncActionButton("另存为新文件", {
-                    ctrl.conflictMessage = null; ctrl.openUploadDialog()
+                    ctrl.openUploadDialogFromConflict()
                 }, enabled = !ctrl.busy, style = SYNC_BTN_TEXT)
             },
             confirmButton = {
                 SyncActionButton(
-                    "拉取远端", { ctrl.conflictMessage = null; ctrl.download(null, path) }, enabled = !ctrl.busy
+                    "拉取远端", { ctrl.download(null, path) }, enabled = !ctrl.busy
                 )
                 if (req != null) {
                     SyncActionButton(
-                        "强制覆盖", {
-                            ctrl.conflictMessage = null
-                            ctrl.confirmUpload(req.copy(overwrite = true), forceOverwrite = true)
-                        },
+                        "强制覆盖", { pendingForceOverwriteReq = req },
                         enabled = !ctrl.busy, style = SYNC_BTN_FILLED
                     )
                 }
             }
         ) { Text(text) }
     }
+    pendingForceOverwriteReq?.let { req ->
+        WorkspaceConfirmDialog(
+            spec = GmoConfirmSpec(
+                title = "确认强制覆盖 GitHub 远端快照？",
+                message = "强制覆盖将直接替换远端最新提交的加密快照，可能导致其他设备的更改丢失（建议先拉取远端或另存为新文件）。确定继续覆盖吗？",
+                confirmLabel = "确认强制覆盖",
+                destructive = true,
+                onConfirm = {
+                    pendingForceOverwriteReq = null
+                    ctrl.confirmUpload(req.copy(overwrite = true), forceOverwrite = true)
+                }
+            ),
+            busy = ctrl.busy,
+            onDismiss = { if (!ctrl.busy) pendingForceOverwriteReq = null }
+        )
+    }
+}
+
+@NonRestartableComposable
+@Composable
+private fun GitHubHistoryDialogHost(ctrl: GitHubSyncUiController) {
     ctrl.historyList?.let { commits ->
         val path = ctrl.historyTargetPath
         val closeHistory = { if (!ctrl.busy) ctrl.historyList = null }

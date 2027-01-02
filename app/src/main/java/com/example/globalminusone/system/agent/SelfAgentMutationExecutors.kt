@@ -8,6 +8,7 @@ import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentOrientation
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.ContainerLayoutType
+import com.example.globalminusone.data.LayoutMutationResult
 import com.example.globalminusone.data.MAX_GRID_GAP_DP
 import com.example.globalminusone.data.MAX_ICON_LABEL_GAP_DP
 import com.example.globalminusone.data.MIN_GRID_GAP_DP
@@ -56,17 +57,20 @@ private val LAYOUT_HANDLERS: Map<String, (MinusOneRepository, Int, JsonObject, C
     "create_independent_panel" to { repo, _, args, _ -> SelfAgentTriggerSpotExecutors.execCreateIndependentPanel(repo, args) },
     "update_page" to { repo, pageIdx, args, _ -> execUpdatePage(repo, pageIdx, args) },
     "update_theme" to { repo, _, args, _ ->
-        args["darkMode"]?.jsonPrimitive?.booleanOrNull?.let { repo.applyLightDarkPreset(it) }
+        val darkMode = args["darkMode"]?.jsonPrimitive?.booleanOrNull
+            ?: error("update_theme 缺少有效的 boolean 参数 darkMode")
+        check(repo.applyLightDarkPreset(darkMode)) { "保存主题设置失败，请检查存储状态" }
         "已更新主题设置"
     },
     "update_trigger" to { repo, _, args, _ ->
         val w = args["touchWidthPercent"]?.jsonPrimitive?.intOrNull
             ?: args["triggerWidthDp"]?.jsonPrimitive?.intOrNull
-        repo.updateTriggerConfig { cfg ->
+        val ok = repo.updateTriggerConfig { cfg ->
             TriggerModeProfilePolicy.syncActiveProfile(
                 cfg.withTouchGeometry(widthPercent = w?.coerceIn(1, 20) ?: cfg.touchWidthPercent)
             )
         }
+        check(ok) { "保存触发区宽度失败，请检查存储状态" }
         "已更新触发区宽度"
     }
 )
@@ -323,7 +327,15 @@ private fun execAddSubPanel(repo: MinusOneRepository, args: JsonObject): String 
 
 private fun execUpdatePage(repo: MinusOneRepository, pageIdx: Int, args: JsonObject): String {
     val layout = str(args, "layoutType").uppercase(Locale.ROOT).let { n -> PageLayoutType.entries.firstOrNull { it.name == n } }
-    layout?.let { repo.setPageLayoutType(pageIdx, it) }
+    layout?.let { nextLayout ->
+        val pageId = repo.state.value.pages.getOrNull(pageIdx)?.id
+            ?: error("更新第 ${pageIdx + 1} 页排版失败：页码越界")
+        when (repo.trySetPageLayoutType(pageId, nextLayout)) {
+            LayoutMutationResult.APPLIED -> Unit
+            LayoutMutationResult.TARGET_CHANGED -> error("更新第 ${pageIdx + 1} 页布局模式失败：目标页面已变更")
+            LayoutMutationResult.WRITE_REJECTED -> error("更新第 ${pageIdx + 1} 页布局模式失败（布局可能已锁定或存储写入失败）")
+        }
+    }
     applyPageGridProps(repo, pageIdx, args)
     val title = str(args, "title").ifBlank { str(args, "pageName") }
     val fillGaps = args["gridFillGaps"]?.jsonPrimitive?.booleanOrNull

@@ -49,6 +49,9 @@ import com.example.globalminusone.service.overlay.OverlayPanelMountSpec
 import com.example.globalminusone.service.overlay.OverlayPowerGuard
 import com.example.globalminusone.service.overlay.OverlayReconcileSignal
 import com.example.globalminusone.service.overlay.OverlayServiceLifecycleState
+import com.example.globalminusone.service.overlay.TriggerZoneLaunchCoordinator
+import com.example.globalminusone.service.overlay.TriggerZoneLaunchOutcome
+import com.example.globalminusone.service.overlay.TriggerZoneLaunchRequest
 import com.example.globalminusone.service.overlay.OverlayStartOutcomeBus
 import com.example.globalminusone.service.overlay.OverlayStartReceipt
 import com.example.globalminusone.service.overlay.OverlaySystemReceiverRegistry
@@ -178,7 +181,10 @@ class OverlayService : Service() {
     }
     private val openProgressState = mutableFloatStateOf(0f)
     private val openSessionTokenState = mutableIntStateOf(0)
-    private val triggerZoneRequestTokenState = mutableIntStateOf(0)
+    private val pendingTriggerZoneRequestState = mutableStateOf<TriggerZoneLaunchRequest?>(null)
+    private val triggerZoneLaunchCoordinator = TriggerZoneLaunchCoordinator { req ->
+        pendingTriggerZoneRequestState.value = req
+    }
     private val activeSideState = mutableStateOf(TriggerSide.LEFT)
     private val activeAnchorState = mutableStateOf(PanelAnchor.LEFT)
     private val activeSessionState = mutableStateOf(ActivePanelSession())
@@ -520,6 +526,7 @@ class OverlayService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         val pendingPodToken = intent?.getLongExtra(EXTRA_PENDING_POD_TOKEN, 0L) ?: 0L
+        val triggerSpotId = intent?.getStringExtra(EXTRA_TRIGGER_SPOT_ID)?.takeIf { it.isNotBlank() }
         if (!lifecycleState.canAcceptStartCommand()) {
             clearPendingPanelPodOnFailure(pendingPodToken)
             OverlayStartOutcomeBus.publish(false)
@@ -565,18 +572,21 @@ class OverlayService : Service() {
             }
             return START_NOT_STICKY
         }
-        dispatchOverlayAction(action, pendingPodToken)
+        dispatchOverlayAction(action, pendingPodToken, triggerSpotId)
         return START_STICKY
     }
 
-    private fun clearPendingPanelPodOnFailure(pendingPodToken: Long) {
+    private fun clearPendingPanelPodForToken(pendingPodToken: Long) {
         if (pendingPodToken > 0L && inFlightPendingPodToken == pendingPodToken) {
             inFlightPendingPodToken = 0L
         }
+    }
+
+    private fun clearPendingPanelPodOnFailure(pendingPodToken: Long) {
         clearPendingPanelPodForToken(pendingPodToken)
     }
 
-    private fun dispatchOverlayAction(action: String?, pendingPodToken: Long = 0L) {
+    private fun dispatchOverlayAction(action: String?, pendingPodToken: Long = 0L, triggerSpotId: String? = null) {
         when (action) {
             ACTION_OPEN_PANEL -> animateOpenPanel(pendingPodToken = pendingPodToken)
             ACTION_CLOSE_PANEL -> animateClosePanel()
@@ -584,15 +594,8 @@ class OverlayService : Service() {
                 clearGhostPanelProgressIfNeeded("toggle_panel")
                 if (openProgressState.floatValue > 0.3f) animateClosePanel() else animateOpenPanel()
             }
-            ACTION_ENTER_EDIT_MODE -> if (repository.setEditMode(true)) animateOpenPanel()
-            ACTION_OPEN_TRIGGER_ZONE_OVERLAY -> {
-                if (!repository.state.value.advancedConfig.layoutLocked) {
-                    if (repository.state.value.editMode || repository.setEditMode(true)) {
-                        triggerZoneRequestTokenState.intValue += 1
-                        animateOpenPanel()
-                    }
-                }
-            }
+            ACTION_ENTER_EDIT_MODE -> launchEditModeOverlay()
+            ACTION_OPEN_TRIGGER_ZONE_OVERLAY -> launchTriggerZoneOverlay(triggerSpotId)
             ACTION_REGION_SCREENSHOT, ACTION_SCREEN_ASSISTANT -> requestCapture(action)
             ACTION_BREENO_TOUCH -> startBreenoTouch()
             ACTION_START -> Unit
@@ -646,6 +649,7 @@ class OverlayService : Service() {
             return
         }
         windowCoordination.beginDestroying()
+        triggerZoneLaunchCoordinator.clear()
         overlayLayerSyncCoordinator.cancel()
         accessibilityMouse?.exit()
         Log.d(TAG, "OverlayService onDestroy")
@@ -903,7 +907,9 @@ class OverlayService : Service() {
             activeAnchorProvider = { activeAnchorState.value },
             activeSessionProvider = { activeSessionState.value },
             openSessionTokenProvider = { openSessionTokenState.intValue },
-            triggerZoneRequestTokenProvider = { triggerZoneRequestTokenState.intValue },
+            triggerZoneRequestTokenProvider = { pendingTriggerZoneRequestState.value?.token ?: 0 },
+            triggerZoneTargetSpotIdProvider = { pendingTriggerZoneRequestState.value?.spotId },
+            onConsumeTriggerZoneRequest = { token -> triggerZoneLaunchCoordinator.consume(token) },
             onBindClearInputFocus = { clearAction -> clearHostInputFocus = clearAction },
             onDragCloseProgress = { progress -> panelMotionController.setDragProgress(progress) },
             onSettleDragClose = { shouldClose, velocityProg ->
@@ -952,9 +958,12 @@ class OverlayService : Service() {
             panelComposeView.invalidate()
         }
         val hiddenAfterRecover = !panelWindowBinding.hasView || panelComposeView.visibility != View.VISIBLE
-        if (hiddenAfterRecover && openProgressState.floatValue > 0f) {
-            panelMotionController.snapTo(0f)
-            repository.setPanelExpanded(false)
+        if (hiddenAfterRecover) {
+            triggerZoneLaunchCoordinator.clear()
+            if (openProgressState.floatValue > 0f) {
+                panelMotionController.snapTo(0f)
+                repository.setPanelExpanded(false)
+            }
         }
         publishOverlayLayerStatus()
     }
@@ -1168,6 +1177,7 @@ class OverlayService : Service() {
     }
 
     private fun ensurePanelGoneAndUnfocused() {
+        triggerZoneLaunchCoordinator.clear()
         applyPanelHiddenWindowState(windowCoordination, panelHiddenResetTarget)
     }
 
@@ -1278,17 +1288,93 @@ class OverlayService : Service() {
         setActivePanelAnchor(session.anchor)
     }
 
-    fun animateOpenPanel(side: TriggerSide? = null, initialVelocity: Float = 0f, pendingPodToken: Long = 0L) {
+    private fun isPanelVisibleOrOpening(): Boolean =
+        openProgressState.floatValue > 0.01f ||
+            (panelWindowBinding.hasView && panelComposeView.visibility == View.VISIBLE)
+
+    private fun launchEditModeOverlay() {
+        val st = repository.state.value
+        if (st.advancedConfig.layoutLocked) {
+            Toast.makeText(this, "布局已锁定，请先解锁后再进入编辑模式", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (OverlayVisibilityPolicy.isBlacklisted(st, repository.currentForegroundPackage.value)) {
+            updateTriggerViewsVisibility()
+            return
+        }
+        val wasEditing = st.editMode
+        val wasOpen = isPanelVisibleOrOpening()
+        var enteredHere = false
+        val opened = animateOpenPanel(
+            onOpenRollback = {
+                if (enteredHere) {
+                    enteredHere = false
+                    if (!repository.hasPanelEditChanges()) repository.finishPanelEdit(save = false)
+                }
+            }
+        )
+        if (!opened) return
+        if (!wasEditing) {
+            if (!repository.setEditMode(true)) {
+                if (!wasOpen) animateClosePanel()
+                Toast.makeText(this, "进入编辑模式失败，请检查布局锁定后重试", Toast.LENGTH_SHORT).show()
+                return
+            }
+            enteredHere = true
+        }
+    }
+
+    private fun launchTriggerZoneOverlay(triggerSpotId: String?) {
+        val st = repository.state.value
+        val blacklisted = OverlayVisibilityPolicy.isBlacklisted(st, repository.currentForegroundPackage.value)
+        val outcome = triggerZoneLaunchCoordinator.launch(
+            spotId = triggerSpotId,
+            layoutLocked = st.advancedConfig.layoutLocked,
+            blacklisted = blacklisted,
+            wasAlreadyEditing = st.editMode,
+            wasPanelAlreadyOpen = isPanelVisibleOrOpening(),
+            openPanel = { onRollback -> animateOpenPanel(onOpenRollback = onRollback) },
+            enterEditMode = { repository.setEditMode(true) },
+            rollbackEditMode = {
+                if (!repository.hasPanelEditChanges()) {
+                    repository.finishPanelEdit(save = false)
+                }
+            },
+            closePanelIfRejected = { animateClosePanel() }
+        )
+        when (outcome) {
+            TriggerZoneLaunchOutcome.LAUNCHED -> Unit
+            TriggerZoneLaunchOutcome.BLOCKED_LAYOUT_LOCKED ->
+                Toast.makeText(this, "布局已锁定，请先解锁后再拖拽调整触发区", Toast.LENGTH_SHORT).show()
+            TriggerZoneLaunchOutcome.BLOCKED_BLACKLISTED -> {
+                updateTriggerViewsVisibility()
+                Toast.makeText(this, "当前应用在屏蔽名单中，无法打开实屏触发区编辑", Toast.LENGTH_SHORT).show()
+            }
+            TriggerZoneLaunchOutcome.PANEL_OPEN_FAILED -> {
+                updateTriggerViewsVisibility()
+                Toast.makeText(this, "未能拉起实屏触发区定位层，请稍后重试", Toast.LENGTH_SHORT).show()
+            }
+            TriggerZoneLaunchOutcome.EDIT_MODE_REJECTED ->
+                Toast.makeText(this, "进入编辑模式失败，请检查布局锁定后重试", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    fun animateOpenPanel(
+        side: TriggerSide? = null,
+        initialVelocity: Float = 0f,
+        pendingPodToken: Long = 0L,
+        onOpenRollback: (() -> Unit)? = null
+    ): Boolean {
         if (OverlayVisibilityPolicy.isBlacklisted(repository.state.value, repository.currentForegroundPackage.value)) {
             clearPendingPanelPodOnFailure(pendingPodToken)
             updateTriggerViewsVisibility()
-            return
+            return false
         }
         val resolvedAnchor = side?.let(PanelAnchor::fromTriggerSide)
             ?: resolveTriggerOpenAnchor(repository.state.value.triggerConfig.triggerPosition)
         activeSessionState.value = ActivePanelSession(anchor = resolvedAnchor)
         openSessionTokenState.intValue += 1
-        animateOpenPanelAnchor(resolvedAnchor, initialVelocity, pendingPodToken)
+        return animateOpenPanelAnchor(resolvedAnchor, initialVelocity, pendingPodToken, onOpenRollback)
     }
 
     fun animateOpenPanelSession(session: ActivePanelSession, initialVelocity: Float = 0f) {
@@ -1301,17 +1387,22 @@ class OverlayService : Service() {
         animateOpenPanelAnchor(session.anchor, initialVelocity)
     }
 
-    fun animateOpenPanelAnchor(anchor: PanelAnchor, initialVelocity: Float = 0f, pendingPodToken: Long = 0L) {
+    fun animateOpenPanelAnchor(
+        anchor: PanelAnchor,
+        initialVelocity: Float = 0f,
+        pendingPodToken: Long = 0L,
+        onOpenRollback: (() -> Unit)? = null
+    ): Boolean {
         if (OverlayVisibilityPolicy.isBlacklisted(repository.state.value, repository.currentForegroundPackage.value)) {
             clearPendingPanelPodOnFailure(pendingPodToken)
             updateTriggerViewsVisibility()
-            return
+            return false
         }
         setActivePanelAnchor(anchor)
         if (!preparePanelForDragging()) {
             clearPendingPanelPodOnFailure(pendingPodToken)
             updateTriggerViewsVisibility()
-            return
+            return false
         }
         if (pendingPodToken > 0L) {
             inFlightPendingPodToken = pendingPodToken
@@ -1330,15 +1421,18 @@ class OverlayService : Service() {
                 rollbackToHidden = {
                     clearPendingPanelPodOnFailure(pendingPodToken)
                     rollbackFailedPanelOpen()
+                    onOpenRollback?.invoke()
                 },
                 setPanelExpanded = { repository.setPanelExpanded(it) },
                 onPowerGuardExpanded = { powerGuard?.onPanelExpandedChanged(it) },
                 updateTriggerViewsVisibility = { updateTriggerViewsVisibility() }
             )
         }
+        return true
     }
 
     fun animateClosePanel(initialVelocity: Float = 0f) {
+        triggerZoneLaunchCoordinator.clear()
         windowCoordination.beginClosing()
         if (panelWindowBinding.hasParams) {
             panelParams.flags = windowCoordination.resolvePanelWindowFlags(panelParams.flags)
@@ -1533,6 +1627,7 @@ class OverlayService : Service() {
         const val ACTION_SCREEN_ASSISTANT = "com.example.globalminusone.action.SCREEN_ASSISTANT"
         const val ACTION_BREENO_TOUCH = "com.example.globalminusone.action.BREENO_TOUCH"
         internal const val EXTRA_PENDING_POD_TOKEN = "com.example.globalminusone.extra.PENDING_POD_TOKEN"
+        internal const val EXTRA_TRIGGER_SPOT_ID = "com.example.globalminusone.extra.TRIGGER_SPOT_ID"
 
         private val WARM_FAST_ACTIONS = setOf(
             ACTION_OPEN_PANEL,
@@ -1547,14 +1642,27 @@ class OverlayService : Service() {
         fun start(context: Context, action: String = ACTION_START, silentOnReject: Boolean = false): Boolean =
             dispatch(context, action, silentOnReject).accepted
 
+        internal fun openTriggerZoneOverlay(context: Context, spotId: String? = null): Boolean =
+            dispatch(context, ACTION_OPEN_TRIGGER_ZONE_OVERLAY, triggerSpotId = spotId).accepted
+
         internal fun dispatch(
             context: Context,
             action: String = ACTION_START,
             silentOnReject: Boolean = false,
-            pendingPodToken: Long = 0L
+            pendingPodToken: Long = 0L,
+            triggerSpotId: String? = null
         ): OverlayStartReceipt {
             if (action == ACTION_STOP) { stop(context); return OverlayStartReceipt.REQUEST_ACCEPTED }
             val repo = MinusOneRepository.getInstance(context)
+            val cleanSpotId = triggerSpotId?.takeIf { it.isNotBlank() }
+            val extraConfigurer: ((Intent) -> Unit)? = if (pendingPodToken > 0L || cleanSpotId != null) {
+                { intent ->
+                    if (pendingPodToken > 0L) intent.putExtra(EXTRA_PENDING_POD_TOKEN, pendingPodToken)
+                    if (cleanSpotId != null) intent.putExtra(EXTRA_TRIGGER_SPOT_ID, cleanSpotId)
+                }
+            } else {
+                null
+            }
             return dispatchOverlayForegroundCommand(
                 context = context,
                 serviceClass = OverlayService::class.java,
@@ -1565,9 +1673,7 @@ class OverlayService : Service() {
                 silentOnReject = silentOnReject,
                 isCaptureAction = action == ACTION_SCREEN_ASSISTANT || action == ACTION_REGION_SCREENSHOT,
                 openPanelAction = ACTION_OPEN_PANEL,
-                extraConfigurer = if (pendingPodToken > 0L) {
-                    { intent -> intent.putExtra(EXTRA_PENDING_POD_TOKEN, pendingPodToken) }
-                } else null
+                extraConfigurer = extraConfigurer
             ) { failure, silent ->
                 reportOverlayStartRejected(context, TAG, failure, silent) {
                     MinusOneRepository.getInstance(context.applicationContext).setOverlayServiceRunning(false)
