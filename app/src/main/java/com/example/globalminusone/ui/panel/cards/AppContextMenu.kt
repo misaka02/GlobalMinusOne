@@ -15,7 +15,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -117,14 +116,19 @@ internal fun AppContextMenuTarget(
     var expanded by remember(packageName, label) { mutableStateOf(false) }
     var subView by remember(packageName, label) { mutableStateOf("") }
     var dialog by remember { mutableStateOf("") }
-    var anchorBounds by remember { mutableStateOf<Rect?>(null) }
+    val anchorTracker = remember(packageName, label) { ActionSheetAnchorTracker() }
+    var anchorBounds by remember(packageName, label) { mutableStateOf<Rect?>(null) }
+    val openContextMenu: () -> Unit = {
+        anchorBounds = anchorTracker.snapshotBoundsInRoot()
+        expanded = true
+    }
     val panelOpen = LocalPanelOpen.current
     LaunchedEffect(panelOpen, expanded) {
         if (!panelOpen) { expanded = false; subView = ""; dialog = "" }
         else if (!expanded) subView = ""
     }
     DisposableEffect(folderInteraction, packageName, label) {
-        val finish: () -> Unit = { expanded = true }
+        val finish: () -> Unit = openContextMenu
         folderInteraction?.finishHoldMenu = finish
         onDispose {
             folderInteraction?.let {
@@ -188,10 +192,10 @@ internal fun AppContextMenuTarget(
             else -> actions?.updateAppAppearance(packageName, iconUri = "") == true
         }
     }
-    Box(modifier.onGloballyPositioned { if (it.isAttached) anchorBounds = it.boundsInRoot() }.semantics(mergeDescendants = true) {
+    Box(modifier.onGloballyPositioned(anchorTracker::onPositioned).semantics(mergeDescendants = true) {
         contentDescription = label
-        if (effectiveEnabled) onLongClick(label = "打开应用或快捷方式菜单") { expanded = true; true }
-    }.cardLongPressToEdit(packageName to label, effectiveEnabled && (folderInteraction == null || locked)) { expanded = true }
+        if (effectiveEnabled) onLongClick(label = "打开应用或快捷方式菜单") { openContextMenu(); true }
+    }.cardLongPressToEdit(packageName to label, effectiveEnabled && (folderInteraction == null || locked)) { openContextMenu() }
         .clickable(enabled = effectiveEnabled, onClick = onClick)) {
         content()
         val openCardOrApp: () -> Unit = {

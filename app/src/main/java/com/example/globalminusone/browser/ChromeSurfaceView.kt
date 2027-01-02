@@ -11,11 +11,15 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.util.AttributeSet
+import android.view.Gravity
 import android.view.MotionEvent
 import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.TextureView
 import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
+import android.widget.FrameLayout
 import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
 import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
@@ -24,19 +28,27 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.function.Consumer
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
- * Native Chrome / embedded app output rendered via in-hierarchy `TextureView`.
- * Unlike `SurfaceView`'s separate `SurfaceControl` punch-hole layer, `TextureView` participates
- * directly in the host window's hardware-accelerated hierarchy. Fit the texture itself,
- * keeping the native View bounds fixed for ancestor clipping and touch dispatch.
+ * Dual-engine embedded application output host:
+ * - [EmbeddedRenderSurfaceMode.SURFACE_VIEW]: Zero-copy hardware [SurfaceView] fed directly into
+ *   the remote `VirtualDisplay` (lower GPU overhead & frame latency on high-refresh displays).
+ * - [EmbeddedRenderSurfaceMode.TEXTURE_VIEW]: In-hierarchy [TextureView] compatibility path
+ *   supporting arbitrary matrix transforms; automatically engaged whenever content zoom > 100%.
  */
 class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) :
-    TextureView(context, attrs), TextureView.SurfaceTextureListener {
+    FrameLayout(context, attrs) {
     enum class Backend { PUBLIC, SHIZUKU, ROOT }
     fun interface StatusListener { fun onStatus(status: String) }
     fun interface ConnectionListener { fun onConnectionChanged(connected: Boolean) }
     fun interface RootAuthorizer { fun requestAuthorization(done: Consumer<Boolean>) }
+
+    private data class AcquiredOutputSurface(
+        val surface: Surface,
+        val previousOwned: Surface?
+    )
 
     private val main = Handler(Looper.getMainLooper())
     private var statusListener: StatusListener? = null
@@ -73,8 +85,63 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
     private var externalOverlayNotice: String? = null
     private var resizeFailureNotice: String? = null
     private val statusInFlight = AtomicBoolean(false)
+
+    private var renderConfig = EmbeddedWindowRenderConfig()
+    private var activeSurfaceMode = EmbeddedRenderSurfaceMode.TEXTURE_VIEW
+    private var textureChild: TextureView? = null
+    private var surfaceChild: SurfaceView? = null
     private val textureTracker = EmbeddedSurfaceTextureTracker<SurfaceTexture>()
-    private var currentOutputSurface: Surface? = null
+    private val surfaceTracker = EmbeddedSurfaceTextureTracker<Surface>()
+    private var currentOwnedOutputSurface: Surface? = null
+
+    private val textureListener = object : TextureView.SurfaceTextureListener {
+        override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+            if (activeSurfaceMode != EmbeddedRenderSurfaceMode.TEXTURE_VIEW) return
+            if (!textureTracker.onAvailable(surface)) return
+            onOutputTargetReady()
+        }
+
+        override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+            if (activeSurfaceMode != EmbeddedRenderSurfaceMode.TEXTURE_VIEW) return
+            if (!textureTracker.onSizeChanged(surface)) return
+            onOutputTargetReady()
+        }
+
+        override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+            textureTracker.onDestroyed(surface)
+            if (activeSurfaceMode == EmbeddedRenderSurfaceMode.TEXTURE_VIEW) {
+                loseOutput()
+                releaseOwnedOutputSurface()
+            }
+            EmbeddedSerialCleanup.releaseBounded(io, { runCatchingCancellable { surface.release() } }, 1_500L)
+            return false
+        }
+
+        override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
+    }
+
+    private val surfaceCallback = object : SurfaceHolder.Callback {
+        override fun surfaceCreated(holder: SurfaceHolder) {
+            if (activeSurfaceMode != EmbeddedRenderSurfaceMode.SURFACE_VIEW) return
+            val s = holder.surface ?: return
+            if (!surfaceTracker.onAvailable(s)) return
+            onOutputTargetReady()
+        }
+
+        override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+            if (activeSurfaceMode != EmbeddedRenderSurfaceMode.SURFACE_VIEW) return
+            val s = holder.surface ?: return
+            if (!surfaceTracker.onSizeChanged(s)) return
+            onOutputTargetReady()
+        }
+
+        override fun surfaceDestroyed(holder: SurfaceHolder) {
+            holder.surface?.let(surfaceTracker::onDestroyed)
+            if (activeSurfaceMode == EmbeddedRenderSurfaceMode.SURFACE_VIEW) {
+                loseOutput()
+            }
+        }
+    }
 
     private val connector = EmbeddedBackendConnector(
         context = context,
@@ -118,6 +185,14 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
         }
     }
 
+    private fun onOutputTargetReady() {
+        runCatchingCancellable { restoreRemoteBufferSize() }
+        connectIfReady()
+        openIfReady()
+        attachOutputIfReady()
+        fitCanvasToHost()
+    }
+
     private fun resumeHeartbeat() {
         main.removeCallbacks(heartbeat)
         if (!released && presentation.shouldHeartbeat(opened, isShown && modeActive)) {
@@ -128,35 +203,138 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
 
     private fun heartbeatDelay() = if (modeActive && !presentation.suspended && isShown) 5_000L else 30_000L
 
-    private fun isOutputTextureReady(): Boolean = !released && textureTracker.current(surfaceTexture) != null
+    private fun desiredSurfaceMode(): EmbeddedRenderSurfaceMode =
+        renderConfig.effectiveSurfaceMode(touchDispatcher.contentViewport.zoom)
 
-    private fun acquireTransferSurface(w: Int, h: Int): Pair<Surface, Surface?>? {
-        if (released || w < 1 || h < 1) return null
-        val st = textureTracker.acquire(surfaceTexture) ?: return null
-        runCatchingCancellable { st.setDefaultBufferSize(w, h) }
-        val fresh = runCatchingCancellable { Surface(st) }.getOrNull()?.takeIf { it.isValid } ?: return null
-        val previous = currentOutputSurface
-        currentOutputSurface = fresh
-        return fresh to previous
+    internal fun effectiveRenderSurfaceMode(): EmbeddedRenderSurfaceMode = activeSurfaceMode
+
+    internal fun setRenderConfig(config: EmbeddedWindowRenderConfig) = ui {
+        if (released) return@ui
+        val next = config.sanitized()
+        val scaleChanged = abs(renderConfig.renderScale - next.renderScale) > 0.001f
+        renderConfig = next
+        syncRenderSurfaceHost()
+        if (scaleChanged && requestedComponent != null) {
+            appViewport = null
+            if (opened) {
+                resizeQueue.retry()
+                requestViewportResize()
+            }
+        }
     }
 
-    private fun releaseLocalOutputSurface() {
-        val previous = currentOutputSurface
-        currentOutputSurface = null
+    private fun syncRenderSurfaceHost() {
+        if (released) return
+        val desired = desiredSurfaceMode()
+        val hasChild = when (desired) {
+            EmbeddedRenderSurfaceMode.SURFACE_VIEW -> surfaceChild != null
+            EmbeddedRenderSurfaceMode.TEXTURE_VIEW -> textureChild != null
+        }
+        if (desired == activeSurfaceMode && hasChild) return
+        if (opened) {
+            loseOutput()
+        }
+        teardownRenderChildren()
+        activeSurfaceMode = desired
+        mountActiveRenderChild(desired)
+        updatePresentationPlacement()
+        updateCanvasScale()
+    }
+
+    private fun teardownRenderChildren() {
+        textureChild?.let { child ->
+            child.surfaceTextureListener = null
+            child.surfaceTexture?.let(textureTracker::onDestroyed)
+            removeView(child)
+        }
+        textureChild = null
+        surfaceChild?.let { child ->
+            child.holder.removeCallback(surfaceCallback)
+            child.holder.surface?.let(surfaceTracker::onDestroyed)
+            removeView(child)
+        }
+        surfaceChild = null
+        releaseOwnedOutputSurface()
+    }
+
+    private fun mountActiveRenderChild(mode: EmbeddedRenderSurfaceMode) {
+        when (mode) {
+            EmbeddedRenderSurfaceMode.SURFACE_VIEW -> {
+                val child = SurfaceView(context).apply {
+                    isClickable = false
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    holder.addCallback(surfaceCallback)
+                }
+                surfaceChild = child
+                addView(child, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT, Gravity.CENTER))
+            }
+            EmbeddedRenderSurfaceMode.TEXTURE_VIEW -> {
+                val child = TextureView(context).apply {
+                    isOpaque = false
+                    isClickable = false
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    surfaceTextureListener = textureListener
+                }
+                textureChild = child
+                addView(child, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            }
+        }
+    }
+
+    private fun isOutputSurfaceReady(): Boolean {
+        if (released) return false
+        return when (activeSurfaceMode) {
+            EmbeddedRenderSurfaceMode.TEXTURE_VIEW -> textureTracker.current(textureChild?.surfaceTexture) != null
+            EmbeddedRenderSurfaceMode.SURFACE_VIEW -> {
+                val holderSurface = surfaceChild?.holder?.surface
+                surfaceTracker.current(holderSurface)?.isValid == true
+            }
+        }
+    }
+
+    private fun acquireTransferSurface(w: Int, h: Int): AcquiredOutputSurface? {
+        if (released || w < 1 || h < 1) return null
+        return when (activeSurfaceMode) {
+            EmbeddedRenderSurfaceMode.TEXTURE_VIEW -> {
+                val st = textureTracker.acquire(textureChild?.surfaceTexture) ?: return null
+                runCatchingCancellable { st.setDefaultBufferSize(w, h) }
+                val fresh = runCatchingCancellable { Surface(st) }.getOrNull()?.takeIf { it.isValid } ?: return null
+                val previous = currentOwnedOutputSurface
+                currentOwnedOutputSurface = fresh
+                AcquiredOutputSurface(surface = fresh, previousOwned = previous)
+            }
+            EmbeddedRenderSurfaceMode.SURFACE_VIEW -> {
+                val child = surfaceChild ?: return null
+                runCatchingCancellable { child.holder.setFixedSize(w, h) }
+                // SurfaceView owns its holder.surface; never put it in currentOwnedOutputSurface or release it.
+                val live = surfaceTracker.acquire(child.holder.surface)?.takeIf { it.isValid } ?: return null
+                val previousOwned = currentOwnedOutputSurface
+                currentOwnedOutputSurface = null
+                AcquiredOutputSurface(surface = live, previousOwned = previousOwned)
+            }
+        }
+    }
+
+    private fun releaseOwnedOutputSurface() {
+        val previous = currentOwnedOutputSurface
+        currentOwnedOutputSurface = null
         if (previous != null) EmbeddedSerialCleanup.release(io) { runCatchingCancellable { previous.release() } }
     }
 
-    fun hasOutput(): Boolean = opened && presentation.attached && !presentation.suspended && isOutputTextureReady()
+    fun hasOutput(): Boolean = opened && presentation.attached && !presentation.suspended && isOutputSurfaceReady()
     internal fun fullPhoneCanvasSize(): Pair<Int, Int>? = appViewport?.let { it.width to it.height }
     fun canvasSize(): Pair<Int, Int>? = if (displayWidth > 0 && displayHeight > 0) displayWidth to displayHeight else null
     internal fun hasExternalOverlayNotice(): Boolean = externalOverlayNotice != null
     private fun notifyOutputChanged() { statusListener?.onStatus(status) }
 
     init {
-        surfaceTextureListener = this
-        isOpaque = false
         isFocusable = false
         isFocusableInTouchMode = false
+        clipChildren = true
+        clipToPadding = true
+        syncRenderSurfaceHost()
     }
 
     fun setStatusListener(listener: StatusListener?) = ui { statusListener = listener; listener?.onStatus(status) }
@@ -228,8 +406,8 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
         if (!opened) return
         val token = generation
         val revision = presentation.revision
-        val oldLocalSurface = currentOutputSurface
-        currentOutputSurface = null
+        val oldLocalSurface = currentOwnedOutputSurface
+        currentOwnedOutputSurface = null
         executor().execute {
             try {
                 if (token != generation || revision != presentation.revision) return@execute
@@ -243,25 +421,28 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
         }
     }
 
+    private fun canAttachOutput(): Boolean {
+        if (released || !opened || resizeQueue.inFlight != null || presentation.suspended) return false
+        return !presentation.attached && isOutputSurfaceReady() && isShown && attachingRevision != presentation.revision
+    }
+
     private fun attachOutputIfReady() {
         val remote = client ?: return
-        if (released || !opened || resizeQueue.inFlight != null || presentation.suspended || presentation.attached ||
-            !isOutputTextureReady() || !isShown || attachingRevision == presentation.revision
-        ) return
+        if (!canAttachOutput()) return
         val token = generation
         val revision = presentation.revision
         val w = displayWidth
         val h = displayHeight
         val dpi = displayDensityDpi
         if (w < 1 || h < 1) { attachingRevision = -1; return }
-        val (target, previousLocal) = acquireTransferSurface(w, h) ?: return
+        val acquired = acquireTransferSurface(w, h) ?: return
         attachingRevision = revision
         updateCanvasScale()
         executor().execute {
             try {
                 if (token != generation || revision != presentation.revision) return@execute
                 if (!connector.leaseValid(token)) { fail(token, SecurityException("授权已失效")); return@execute }
-                runCatchingCancellable { remote.outputSurface(target, w, h, dpi) }.onSuccess { result ->
+                runCatchingCancellable { remote.outputSurface(acquired.surface, w, h, dpi) }.onSuccess { result ->
                     ui {
                         if (token == generation && !consumeClosed(token, result)) {
                             attachingRevision = -1
@@ -285,12 +466,15 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
                     }
                 }
             } finally {
-                if (previousLocal != null && previousLocal !== target) runCatchingCancellable { previousLocal.release() }
+                val previousLocal = acquired.previousOwned
+                if (previousLocal != null && previousLocal !== acquired.surface) {
+                    runCatchingCancellable { previousLocal.release() }
+                }
             }
         }
     }
 
-    /** Mode switching suspends host input, not the SurfaceTexture, task or native navigation stack. */
+    /** Mode switching suspends host input, not the underlying task or native navigation stack. */
     fun setModeActive(active: Boolean) = ui {
         if (modeActive == active) return@ui
         modeActive = active
@@ -307,6 +491,8 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
         val shown = modeActive && !presentation.suspended
         alpha = if (shown) 1f else 0f
         translationX = 0f
+        textureChild?.alpha = if (shown) 1f else 0f
+        surfaceChild?.visibility = if (shown) VISIBLE else GONE
         importantForAccessibility = if (shown) IMPORTANT_FOR_ACCESSIBILITY_AUTO else IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     }
 
@@ -333,12 +519,31 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
         requestViewportResize()
     }
 
+    private fun computeAppViewport(): EmbeddedAppViewportPolicy.Viewport {
+        val metrics = resources.displayMetrics
+        val fullBounds = if (Build.VERSION.SDK_INT >= 30) runCatchingCancellable {
+            (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
+                .maximumWindowMetrics.bounds
+        }.getOrNull() else null
+        return EmbeddedAppViewportPolicy.create(
+            fullBounds?.width() ?: metrics.widthPixels,
+            fullBounds?.height() ?: metrics.heightPixels,
+            metrics.densityDpi,
+            renderConfig.renderScale
+        )
+    }
+
     private fun requestViewportResize() {
         if (requestedComponent == null || !opened || width < 120 || height < 120) return
         val target = if (contentReflowEnabled) {
-            EmbeddedAppViewportPolicy.reflow(width, height, resources.displayMetrics.densityDpi)
+            EmbeddedAppViewportPolicy.reflow(
+                width,
+                height,
+                resources.displayMetrics.densityDpi,
+                renderConfig.renderScale
+            )
         } else {
-            appViewport ?: return
+            appViewport ?: computeAppViewport().also { appViewport = it }
         }
         val changed = resizeQueue.offer(target)
         val cur = EmbeddedAppViewportPolicy.Viewport(displayWidth, displayHeight, displayDensityDpi)
@@ -374,7 +579,7 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
     }
 
     private fun canDrainViewportResize(): Boolean =
-        opened && !presentation.suspended && isShown && isOutputTextureReady() &&
+        opened && !presentation.suspended && isShown && isOutputSurfaceReady() &&
             presentation.attached && attachingRevision == -1L
 
     private fun prepareBufferForResize(next: EmbeddedAppViewportPolicy.Viewport): Boolean =
@@ -407,12 +612,12 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
             onCommitted = { remoteStatus -> commitResizedViewport(next, remoteStatus) },
             onClosed = { remoteStatus -> consumeClosed(token, remoteStatus) },
             onOutputUnavailable = { remoteStatus ->
-                restoreTextureBuffer(committed)
+                restoreOutputBufferSize(committed)
                 loseOutput()
                 updateStatus(remoteStatus)
             },
             onFailure = { failure ->
-                restoreTextureBuffer(committed)
+                restoreOutputBufferSize(committed)
                 loseOutput()
                 operationFailed(token, failure)
                 resizeFailureNotice = status.takeIf { it.startsWith("操作未完成") }
@@ -436,9 +641,18 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
         canvasSizeListener?.invoke()
     }
 
-    private fun restoreTextureBuffer(viewport: EmbeddedAppViewportPolicy.Viewport) {
-        textureTracker.activeOnly()?.let {
-            runCatchingCancellable { it.setDefaultBufferSize(viewport.width, viewport.height) }
+    private fun restoreOutputBufferSize(viewport: EmbeddedAppViewportPolicy.Viewport) {
+        when (activeSurfaceMode) {
+            EmbeddedRenderSurfaceMode.TEXTURE_VIEW -> {
+                textureTracker.activeOnly()?.let {
+                    runCatchingCancellable { it.setDefaultBufferSize(viewport.width, viewport.height) }
+                }
+            }
+            EmbeddedRenderSurfaceMode.SURFACE_VIEW -> {
+                surfaceChild?.holder?.let { holder ->
+                    runCatchingCancellable { holder.setFixedSize(viewport.width, viewport.height) }
+                }
+            }
         }
     }
 
@@ -448,6 +662,7 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
 
     internal fun setContentViewport(viewport: EmbeddedContentViewport) = ui {
         touchDispatcher.setContentViewport(viewport, client)
+        syncRenderSurfaceHost()
     }
 
     internal fun setContentPanModeListener(listener: ((Boolean) -> Unit)?) = ui {
@@ -584,8 +799,9 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
     fun release() = ui {
         if (released) return@ui
         stopInternal()
-        releaseLocalOutputSurface()
+        teardownRenderChildren()
         textureTracker.clearOnRelease()
+        surfaceTracker.clearOnRelease()
         released = true
         presentation.disposed()
         io?.let { EmbeddedSerialCleanup.finish(it); io = null }
@@ -679,7 +895,7 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
 
     private fun canAttemptConnect(): Boolean {
         if (released || connector.selected == null) return false
-        if (presentation.suspended || !isOutputTextureReady() || !isShown) return false
+        if (presentation.suspended || !isOutputSurfaceReady() || !isShown) return false
         return width >= 1 && height >= 1 && !connector.connecting && client == null
     }
 
@@ -718,18 +934,7 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
 
     private fun dimensions(): Pair<Int, Int> {
         if (requestedComponent == null) return width.coerceIn(64, 2048) to height.coerceIn(64, 2048)
-        val viewport = appViewport ?: run {
-            val metrics = resources.displayMetrics
-            val fullBounds = if (Build.VERSION.SDK_INT >= 30) runCatchingCancellable {
-                (context.getSystemService(Context.WINDOW_SERVICE) as WindowManager)
-                    .maximumWindowMetrics.bounds
-            }.getOrNull() else null
-            EmbeddedAppViewportPolicy.create(
-                fullBounds?.width() ?: metrics.widthPixels,
-                fullBounds?.height() ?: metrics.heightPixels,
-                metrics.densityDpi
-            ).also { appViewport = it }
-        }
+        val viewport = appViewport ?: computeAppViewport().also { appViewport = it }
         return viewport.width to viewport.height
     }
 
@@ -740,7 +945,8 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
 
     private fun openIfReady() {
         val remote = client ?: return
-        if (presentation.suspended || opened || opening || !isOutputTextureReady() || !isShown) return
+        if (presentation.suspended || opened || opening) return
+        if (!isOutputSurfaceReady() || !isShown) return
         if (width < 120 || height < 120 || isLayoutRequested) {
             post { if (!released && !opened && !opening) openIfReady() }
             return
@@ -749,7 +955,7 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
         val outputRevision = presentation.revision
         val (w, h) = dimensions()
         val dpi = densityDpi(w, h)
-        val (target, previousLocal) = acquireTransferSurface(w, h) ?: return
+        val acquired = acquireTransferSurface(w, h) ?: return
         displayWidth = w
         displayHeight = h
         displayDensityDpi = dpi
@@ -761,15 +967,15 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
             try {
                 if (!connector.leaseValid(token)) { fail(token, SecurityException("授权已失效")); return@execute }
                 runCatchingCancellable {
-                    if (component == null) remote.open(target, w, h, dpi, pkg, url)
-                    else remote.openApp(target, w, h, dpi, component)
+                    if (component == null) remote.open(acquired.surface, w, h, dpi, pkg, url)
+                    else remote.openApp(acquired.surface, w, h, dpi, component)
                 }.onSuccess { result ->
                     ui {
                         if (token != generation || consumeClosed(token, result)) return@ui
                         updateConnectionState(true)
                         opening = false
                         val unavailable = result.startsWith("output_unavailable:")
-                        if (unavailable) loseOutput() else if (isOutputTextureReady()) presentation.confirmAttached(outputRevision)
+                        if (unavailable) loseOutput() else if (isOutputSurfaceReady()) presentation.confirmAttached(outputRevision)
                         updateStatus(result)
                         if (!presentation.attached && !unavailable) { detachOutput(); attachOutputIfReady() }
                         hostInput(false)
@@ -782,45 +988,28 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
                     }
                 }.onFailure { fail(token, it) }
             } finally {
-                if (previousLocal != null && previousLocal !== target) runCatchingCancellable { previousLocal.release() }
+                val previousLocal = acquired.previousOwned
+                if (previousLocal != null && previousLocal !== acquired.surface) {
+                    runCatchingCancellable { previousLocal.release() }
+                }
             }
         }
     }
-
-    override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
-        if (!textureTracker.onAvailable(surface)) return
-        runCatchingCancellable { restoreRemoteBufferSize() }
-        connectIfReady()
-        openIfReady()
-        attachOutputIfReady()
-        fitCanvasToHost()
-    }
-
-    override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
-        if (!textureTracker.onSizeChanged(surface)) return
-        runCatchingCancellable { restoreRemoteBufferSize() }
-        connectIfReady()
-        openIfReady()
-        attachOutputIfReady()
-        fitCanvasToHost()
-    }
-
-    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-        textureTracker.onDestroyed(surface)
-        loseOutput()
-        releaseLocalOutputSurface()
-        EmbeddedSerialCleanup.releaseBounded(io, { runCatchingCancellable { surface.release() } }, 1_500L)
-        return false
-    }
-
-    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) = Unit
 
     private fun restoreRemoteBufferSize() {
         if (displayWidth < 1 || displayHeight < 1) return
         val viewport = resizeQueue.bufferViewport(
             EmbeddedAppViewportPolicy.Viewport(displayWidth, displayHeight, displayDensityDpi)
         )
-        textureTracker.current(surfaceTexture)?.setDefaultBufferSize(viewport.width, viewport.height)
+        when (activeSurfaceMode) {
+            EmbeddedRenderSurfaceMode.TEXTURE_VIEW -> {
+                textureTracker.current(textureChild?.surfaceTexture)
+                    ?.setDefaultBufferSize(viewport.width, viewport.height)
+            }
+            EmbeddedRenderSurfaceMode.SURFACE_VIEW -> {
+                surfaceChild?.holder?.setFixedSize(viewport.width, viewport.height)
+            }
+        }
     }
 
     private fun loseOutput() {
@@ -876,14 +1065,32 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
 
     private fun updateCanvasScale() {
         if (minOf(width, height, displayWidth, displayHeight) < 1) return
-        val fit = EmbeddedCanvasTransform.fit(width, height, displayWidth, displayHeight, touchDispatcher.contentViewport)
-        scaleX = 1f
-        scaleY = 1f
-        setTransform(Matrix().apply {
-            setScale(fit.scaleX, fit.scaleY, width / 2f, height / 2f)
-            postTranslate(fit.translationX, fit.translationY)
-        })
+        when (activeSurfaceMode) {
+            EmbeddedRenderSurfaceMode.TEXTURE_VIEW -> {
+                val child = textureChild ?: return
+                val fit = EmbeddedCanvasTransform.fit(width, height, displayWidth, displayHeight, touchDispatcher.contentViewport)
+                child.scaleX = 1f
+                child.scaleY = 1f
+                child.setTransform(Matrix().apply {
+                    setScale(fit.scaleX, fit.scaleY, width / 2f, height / 2f)
+                    postTranslate(fit.translationX, fit.translationY)
+                })
+            }
+            EmbeddedRenderSurfaceMode.SURFACE_VIEW -> {
+                val child = surfaceChild ?: return
+                val fit = EmbeddedCanvasTransform.fit(width, height, displayWidth, displayHeight, EmbeddedContentViewport())
+                val targetW = (width * fit.scaleX).roundToInt().coerceIn(1, width)
+                val targetH = (height * fit.scaleY).roundToInt().coerceIn(1, height)
+                if (needsSurfaceChildLayoutUpdate(child.layoutParams as? LayoutParams, targetW, targetH)) {
+                    child.layoutParams = LayoutParams(targetW, targetH, Gravity.CENTER)
+                }
+                runCatchingCancellable { child.holder.setFixedSize(displayWidth, displayHeight) }
+            }
+        }
     }
+
+    private fun needsSurfaceChildLayoutUpdate(lp: LayoutParams?, targetW: Int, targetH: Int): Boolean =
+        lp == null || lp.width != targetW || lp.height != targetH || lp.gravity != Gravity.CENTER
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (!modeActive || presentation.suspended || !presentation.attached) return false
@@ -910,8 +1117,8 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
         val remote = client
         client = null
         val detachedBackend = connector.clearAndDetach()
-        val oldLocalSurface = currentOutputSurface
-        currentOutputSurface = null
+        val oldLocalSurface = currentOwnedOutputSurface
+        currentOwnedOutputSurface = null
         binderDeath?.let { death -> remote?.let { runCatchingCancellable { it.binder().unlinkToDeath(death, 0) } } }
         binderDeath = null
         updateConnectionState(false)

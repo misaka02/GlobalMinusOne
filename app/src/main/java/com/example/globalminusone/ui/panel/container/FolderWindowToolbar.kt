@@ -37,7 +37,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -60,6 +59,7 @@ import com.example.globalminusone.ui.panel.LocalPanelPalette
 import com.example.globalminusone.ui.panel.LocalResolvedContainerStyle
 import com.example.globalminusone.ui.panel.PanelOverlayRadii
 import com.example.globalminusone.ui.panel.PanelOverlayTokens
+import com.example.globalminusone.ui.panel.cards.ActionSheetAnchorTracker
 import com.example.globalminusone.ui.panel.cards.AppContextActionSheetHost
 import com.example.globalminusone.ui.panel.cards.AppContextSheetAction
 import com.example.globalminusone.ui.panel.cards.AppContextSheetModel
@@ -552,8 +552,9 @@ private fun FolderHeaderMenuSlot(
     onClose: () -> Unit,
     onShowHint: (String) -> Unit
 ) {
+    val menuAnchorTracker = remember(item.id) { ActionSheetAnchorTracker() }
     var menuAnchorBounds by remember(item.id) { mutableStateOf<Rect?>(null) }
-    Box(Modifier.onGloballyPositioned { if (it.isAttached) menuAnchorBounds = it.boundsInRoot() }) {
+    Box(Modifier.onGloballyPositioned(menuAnchorTracker::onPositioned)) {
         FolderCircleIconButton(
             icon = Icons.MoreVert,
             contentDesc = "文件夹菜单",
@@ -563,7 +564,10 @@ private fun FolderHeaderMenuSlot(
             size = iconBtnSize,
             glyphSize = iconGlyphSize,
             onShowHint = onShowHint,
-            onClick = { onMenu(!menuExpanded) }
+            onClick = {
+                if (!menuExpanded) menuAnchorBounds = menuAnchorTracker.snapshotBoundsInRoot()
+                onMenu(!menuExpanded)
+            }
         )
         AppContextActionSheetHost(
             visible = menuExpanded,

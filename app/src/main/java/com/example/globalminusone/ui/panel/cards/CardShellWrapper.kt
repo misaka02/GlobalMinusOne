@@ -31,7 +31,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -257,7 +257,12 @@ internal fun ComponentWrapperContent(
 
     var showMenu by remember { mutableStateOf(false) }
     var menuSubView by remember(item.id) { mutableStateOf("") }
-    var cardAnchorBounds by remember { mutableStateOf<Rect?>(null) }
+    val anchorTracker = remember(item.id) { ActionSheetAnchorTracker() }
+    var cardAnchorBounds by remember(item.id) { mutableStateOf<Rect?>(null) }
+    val openCardMenu: () -> Unit = {
+        cardAnchorBounds = anchorTracker.snapshotBoundsInRoot()
+        showMenu = true
+    }
 
     val canBindOrdinaryHold = !isEditMode && !layoutLocked && !flags.delegatesToInnerInteraction && !insideContainerChild
     BindCardMenuLifecycle(
@@ -268,7 +273,7 @@ internal fun ComponentWrapperContent(
         externalMenuTrigger = externalMenuTrigger,
         canBindOrdinaryHold = canBindOrdinaryHold,
         slotInteraction = slotInteraction,
-        onOpenMenu = { showMenu = true },
+        onOpenMenu = openCardMenu,
         onResetMenu = { showMenu = false; menuSubView = "" },
         onClearSubView = { menuSubView = "" }
     )
@@ -303,8 +308,8 @@ internal fun ComponentWrapperContent(
             labelGapDp = labelGapDp,
             cardPalette = cardPalette,
             layoutActions = layoutActions,
-            onAnchorBounds = { cardAnchorBounds = it },
-            onOpenMenu = { showMenu = true },
+            onAnchorPositioned = anchorTracker::onPositioned,
+            onOpenMenu = openCardMenu,
             content = content
         )
         if (layoutActions != null) {
@@ -416,7 +421,7 @@ private fun CardShellSurfaceHost(
     labelGapDp: Int,
     cardPalette: CardColorPalette,
     layoutActions: CardLayoutActions?,
-    onAnchorBounds: (Rect) -> Unit,
+    onAnchorPositioned: (LayoutCoordinates) -> Unit,
     onOpenMenu: () -> Unit,
     content: @Composable () -> Unit
 ) {
@@ -453,7 +458,7 @@ private fun CardShellSurfaceHost(
                 .then(marginModifier)
                 .then(borderModifier)
                 .panelCardBounds(item.id)
-                .onGloballyPositioned { if (it.isAttached) onAnchorBounds(it.boundsInRoot()) }
+                .onGloballyPositioned(onAnchorPositioned)
                 .cardLongPressToEdit(
                     item.id,
                     canHoldSurface,

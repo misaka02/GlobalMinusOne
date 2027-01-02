@@ -20,14 +20,17 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
+import android.widget.ScrollView
 import android.widget.TextView
+import com.example.globalminusone.browser.EmbeddedRenderSurfaceMode
+import com.example.globalminusone.browser.EmbeddedWindowRenderConfig
 import com.example.globalminusone.data.style.LightOverlayChromeTokens
 import com.example.globalminusone.data.style.OverlayChromeTokens
 import com.example.globalminusone.data.style.ResolvedPanelStyle
 import kotlin.math.roundToInt
 
 internal enum class FloatingChromeIcon {
-    BACK, MINIMIZE, MORE, CLOSE, RESIZE_GRIP, FULLSCREEN, DOCK_LEFT, DOCK_RIGHT, FLOAT_BUBBLE, LOCK_RATIO, PAN
+    BACK, MINIMIZE, MORE, CLOSE, RESIZE_GRIP, RESIZE_GRIP_LEFT, FULLSCREEN, DOCK_LEFT, DOCK_RIGHT, FLOAT_BUBBLE, LOCK_RATIO, PAN
 }
 
 internal class FloatingChromeViewRefs(
@@ -43,6 +46,7 @@ internal class FloatingChromeViewRefs(
     val footerBar: View,
     val footerDivider: View,
     val contentHintLabel: TextView,
+    val resizeLeftHandleView: ImageView,
     val resizeHandleView: ImageView
 )
 
@@ -55,9 +59,12 @@ internal const val MENU_ACTION_FLOAT_ICON = 6
 internal const val MENU_ACTION_DOCK_LEFT = 7
 internal const val MENU_ACTION_DOCK_RIGHT = 8
 internal const val MENU_ACTION_CLOSE_WINDOW = 9
+internal const val MENU_ACTION_SELECT_RENDER_MODE = 10
+internal const val MENU_ACTION_SELECT_RENDER_SCALE = 11
+internal const val MENU_ACTION_SELECT_WINDOW_ALPHA = 12
 
 internal fun interface FloatingMenuHandler {
-    fun onAction(action: Int, zoom: Float)
+    fun onAction(action: Int, value: Float)
 }
 
 internal class FloatingMenuState(
@@ -67,7 +74,8 @@ internal class FloatingMenuState(
     val currentZoom: Float,
     val movingContent: Boolean,
     val showAspectRatioToggle: Boolean,
-    val aspectRatioLocked: Boolean
+    val aspectRatioLocked: Boolean,
+    val renderConfig: EmbeddedWindowRenderConfig = EmbeddedWindowRenderConfig()
 )
 
 private const val DEFAULT_EMBEDDED_ACCENT_ARGB: Int = 0xFF3B82F6.toInt()
@@ -162,9 +170,9 @@ private fun styleChromeActionButtons(
         (btn.drawable as? FloatingChromeIconDrawable)?.setTintColor(if (isClose && focused) dangerArgb else fgColor)
         (btn.background as? RippleDrawable)?.setColor(rippleList)
     }
-    (refs.resizeHandleView.drawable as? FloatingChromeIconDrawable)?.setTintColor(
-        if (focused) accentArgb else tokens.textSecondaryArgb.toInt()
-    )
+    val gripColor = if (focused) accentArgb else tokens.textSecondaryArgb.toInt()
+    (refs.resizeLeftHandleView.drawable as? FloatingChromeIconDrawable)?.setTintColor(gripColor)
+    (refs.resizeHandleView.drawable as? FloatingChromeIconDrawable)?.setTintColor(gripColor)
 }
 
 internal class FloatingAppIconDrawer {
@@ -320,6 +328,8 @@ internal fun showFloatingWindowActionMenu(
             ))
         }
         card.addView(buildMenuDivider(themed, density, tokens))
+        appendRenderControlSections(card, themed, density, tokens, accentArgb, state, dispatch)
+        card.addView(buildMenuDivider(themed, density, tokens))
     }
     card.addView(buildMenuActionRow(
         themed, density, tokens, FloatingChromeIcon.MINIMIZE,
@@ -343,13 +353,72 @@ internal fun showFloatingWindowActionMenu(
         themed, density, tokens, FloatingChromeIcon.CLOSE, "关闭小窗", tokens.dangerArgb.toInt(), MENU_ACTION_CLOSE_WINDOW, dispatch
     ))
 
-    val popupWidth = (224 * density).roundToInt()
-    return PopupWindow(card, popupWidth, LinearLayout.LayoutParams.WRAP_CONTENT, true).apply {
+    val popupWidth = (240 * density).roundToInt()
+    val scrollHost = ScrollView(themed).apply {
+        isVerticalScrollBarEnabled = false
+        overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+        addView(card, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
+    }
+    return PopupWindow(scrollHost, popupWidth, LinearLayout.LayoutParams.WRAP_CONTENT, true).apply {
         holder[0] = this; setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         isOutsideTouchable = true; elevation = 12f * density
         showAsDropDown(anchor, -(popupWidth - anchor.width).coerceAtLeast(0), (4 * density).roundToInt())
     }
 }
+
+private fun appendRenderControlSections(
+    card: LinearLayout,
+    themed: Context,
+    density: Float,
+    tokens: OverlayChromeTokens,
+    accentArgb: Int,
+    state: FloatingMenuState,
+    dispatch: (Int, Float) -> Unit
+) {
+    val cfg = state.renderConfig.sanitized()
+    val zoomCompatActive = state.currentZoom > 1.001f && cfg.surfaceMode == EmbeddedRenderSurfaceMode.SURFACE_VIEW
+    card.addView(buildMenuSectionCaption(
+        themed, density,
+        if (zoomCompatActive) "渲染引擎（缩放时自动兼容）" else "渲染引擎 · 试验",
+        tokens
+    ))
+    card.addView(buildChipRow(
+        themed, density, 0, 4, arrayOf("零拷贝", "兼容"),
+        booleanArrayOf(
+            cfg.surfaceMode == EmbeddedRenderSurfaceMode.SURFACE_VIEW,
+            cfg.surfaceMode == EmbeddedRenderSurfaceMode.TEXTURE_VIEW
+        ),
+        intArrayOf(MENU_ACTION_SELECT_RENDER_MODE, MENU_ACTION_SELECT_RENDER_MODE),
+        floatArrayOf(0f, 1f), tokens, accentArgb, dispatch
+    ))
+    card.addView(buildMenuSectionCaption(themed, density, "虚拟屏分辨率", tokens))
+    val scalePresets = EmbeddedWindowRenderConfig.RENDER_SCALE_PRESETS
+    card.addView(buildChipRow(
+        themed, density, 0, 4, arrayOf("60% 流畅", "75% 均衡", "100% 原生"),
+        BooleanArray(scalePresets.size) { i -> kotlin.math.abs(cfg.renderScale - scalePresets[i]) < 0.04f },
+        IntArray(scalePresets.size) { MENU_ACTION_SELECT_RENDER_SCALE },
+        scalePresets, tokens, accentArgb, dispatch
+    ))
+    card.addView(buildMenuSectionCaption(themed, density, "窗口透明度", tokens))
+    val alphaPresets = EmbeddedWindowRenderConfig.WINDOW_ALPHA_PRESETS
+    card.addView(buildChipRow(
+        themed, density, 0, 6, arrayOf("55%", "70%", "85%", "100%"),
+        BooleanArray(alphaPresets.size) { i -> kotlin.math.abs(cfg.windowAlpha - alphaPresets[i]) < 0.04f },
+        IntArray(alphaPresets.size) { MENU_ACTION_SELECT_WINDOW_ALPHA },
+        alphaPresets, tokens, accentArgb, dispatch
+    ))
+}
+
+private fun buildMenuSectionCaption(themed: Context, density: Float, textValue: String, tokens: OverlayChromeTokens) =
+    TextView(themed).apply {
+        text = textValue
+        textSize = 10.5f
+        maxLines = 1
+        ellipsize = android.text.TextUtils.TruncateAt.END
+        setTextColor(tokens.textSecondaryArgb.toInt())
+        val ph = (6 * density).roundToInt()
+        setPadding(ph, (3 * density).roundToInt(), ph, (2 * density).roundToInt())
+    }
 
 private fun buildMenuCardContainer(themed: Context, density: Float, tokens: OverlayChromeTokens) =
     LinearLayout(themed).apply {
@@ -460,6 +529,7 @@ internal class FloatingChromeIconDrawable(
             }
             FloatingChromeIcon.CLOSE -> drawLines(canvas, s, 6.5f, 6.5f, 17.5f, 17.5f, 17.5f, 6.5f, 6.5f, 17.5f)
             FloatingChromeIcon.RESIZE_GRIP -> drawLines(canvas, s, 19f, 11f, 11f, 19f, 19f, 15.5f, 15.5f, 19f)
+            FloatingChromeIcon.RESIZE_GRIP_LEFT -> drawLines(canvas, s, 5f, 11f, 13f, 19f, 5f, 15.5f, 8.5f, 19f)
             FloatingChromeIcon.FULLSCREEN -> drawLines(
                 canvas, s,
                 5f, 9f, 5f, 5f, 5f, 5f, 9f, 5f,

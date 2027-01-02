@@ -473,16 +473,42 @@ public final class PrivilegedChromeEngine {
         } while (SystemClock.uptimeMillis() < deadline);
         throw new IllegalStateException("系统尚未确认新的显示器尺寸");
     }
+    private static final int INJECT_MODE_WAIT_FOR_RESULT = 1;
+    private static final int INJECT_MODE_WAIT_FOR_FINISH = 2;
+    private Method cachedSetDisplayId;
+    private Object cachedInputManager;
+    private Method cachedInjectInputEvent;
+
+    private void ensureInputInjectionHandles() throws Exception {
+        if (cachedSetDisplayId == null) {
+            cachedSetDisplayId = InputEvent.class.getMethod("setDisplayId", int.class);
+        }
+        if (cachedInputManager == null || cachedInjectInputEvent == null) {
+            Class<?> type;
+            try { type = Class.forName("android.hardware.input.InputManagerGlobal"); }
+            catch (ClassNotFoundException ignored) { type = Class.forName("android.hardware.input.InputManager"); }
+            cachedInputManager = type.getMethod("getInstance").invoke(null);
+            cachedInjectInputEvent = type.getMethod("injectInputEvent", InputEvent.class, int.class);
+        }
+    }
+
+    static int resolveInjectMode(int actionMasked, boolean isMotionEvent) {
+        // Continuous ACTION_MOVE uses WAIT_FOR_RESULT (still verifies channel acceptance without
+        // stalling the Binder thread on full target-app draw); discrete & key events wait for finish.
+        return (isMotionEvent && actionMasked == MotionEvent.ACTION_MOVE)
+                ? INJECT_MODE_WAIT_FOR_RESULT
+                : INJECT_MODE_WAIT_FOR_FINISH;
+    }
+
     private void inject(InputEvent event) throws Exception {
         if (!privileged) throw new SecurityException("Direct input requires an explicitly authorized Shizuku or Root backend");
         if (virtualDisplay == null) throw new IllegalStateException("Chrome display is closed");
-        event.getClass().getMethod("setDisplayId", int.class).invoke(event, virtualDisplay.getDisplay().getDisplayId());
-        Class<?> type;
-        try { type = Class.forName("android.hardware.input.InputManagerGlobal"); }
-        catch (ClassNotFoundException ignored) { type = Class.forName("android.hardware.input.InputManager"); }
-        Object manager = type.getMethod("getInstance").invoke(null);
-        // WAIT_FOR_FINISH: asynchronous enqueue alone did not prove a usable input channel.
-        boolean accepted = (Boolean) type.getMethod("injectInputEvent", InputEvent.class, int.class).invoke(manager, event, 2);
+        ensureInputInjectionHandles();
+        cachedSetDisplayId.invoke(event, virtualDisplay.getDisplay().getDisplayId());
+        int mode = (event instanceof MotionEvent)
+                ? resolveInjectMode(((MotionEvent) event).getActionMasked(), true)
+                : INJECT_MODE_WAIT_FOR_FINISH;
+        boolean accepted = (Boolean) cachedInjectInputEvent.invoke(cachedInputManager, event, mode);
         if (!accepted) throw new IllegalStateException("Android rejected input for the owned Chrome display");
         lastContact = SystemClock.elapsedRealtime();
     }

@@ -11,6 +11,8 @@ import android.widget.Toast
 import com.example.globalminusone.browser.EmbeddedAppTargets
 import com.example.globalminusone.browser.EmbeddedApplicationTarget
 import com.example.globalminusone.browser.EmbeddedWindowRegistry
+import com.example.globalminusone.browser.EmbeddedWindowRenderConfig
+import com.example.globalminusone.browser.EmbeddedWindowRenderConfigStore
 import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.data.MinusOneRepository
 import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
@@ -44,6 +46,19 @@ internal class EmbeddedApplicationWindowHost(
     override val contentViewportStore = ApplicationContentViewportStore(
         AppPrefs.open(context, AppPrefs.EMBEDDED_APP_WINDOW)
     )
+    private val renderConfigStore = EmbeddedWindowRenderConfigStore(
+        AppPrefs.open(context, AppPrefs.EMBEDDED_APP_WINDOW)
+    )
+    private var renderConfig: EmbeddedWindowRenderConfig = renderConfigStore.load()
+
+    override fun currentRenderConfig(): EmbeddedWindowRenderConfig = renderConfig
+
+    override fun updateRenderConfig(config: EmbeddedWindowRenderConfig) {
+        val next = renderConfigStore.save(config)
+        if (next == renderConfig) return
+        renderConfig = next
+        windows.values().forEach { it.applyRenderConfig(next) }
+    }
     private val windows = EmbeddedWindowRegistry<ComponentName, EmbeddedApplicationWindow>()
     override val pendingRemovals = PendingWindowRemovalQueue()
     private var pendingRemovalJob: Job? = null

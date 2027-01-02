@@ -328,6 +328,60 @@ internal class ApplicationWindowPlacement(width: Int, height: Int, unit: Float) 
         )
     }
 
+    /**
+     * Symmetric bottom-left resize anchoring top-right `(start.x + start.width, start.y)` so
+     * left-handed/left-side users can resize as smoothly as bottom-right drag.
+     */
+    fun resizeWindowFromLeft(start: ApplicationWindowRect, dx: Int, dy: Int) {
+        if (mode != ApplicationWindowMode.WINDOW) return
+        val rightEdge = (start.x + start.width).coerceIn(minWindowWidth(), screenWidth)
+        val maxW = rightEdge.coerceAtLeast(minWindowWidth())
+        val maxH = (screenHeight - start.y).coerceAtLeast(minWindowHeight())
+        val ratio = contentAspectRatio
+        if (!aspectRatioLocked || ratio == null) {
+            val newW = (start.width - dx).coerceIn(minWindowWidth().coerceAtMost(maxW), maxW)
+            val newH = (start.height + dy).coerceIn(minWindowHeight().coerceAtMost(maxH), maxH)
+            window = clamp(
+                ApplicationWindowRect(
+                    x = (rightEdge - newW).coerceAtLeast(0),
+                    y = start.y,
+                    width = newW,
+                    height = newH
+                )
+            )
+            return
+        }
+
+        val cw = chromeWidthPx.coerceIn(0, (maxW - 32).coerceAtLeast(0))
+        val ch = chromeHeightPx.coerceIn(0, (maxH - 32).coerceAtLeast(0))
+        val minContentW = (minWindowWidth() - cw).coerceAtLeast(32).toFloat()
+        val maxContentW = (maxW - cw).coerceAtLeast(minContentW.roundToInt()).toFloat()
+        val minContentH = (minWindowHeight() - ch).coerceAtLeast(32).toFloat()
+        val maxContentH = (maxH - ch).coerceAtLeast(minContentH.roundToInt()).toFloat()
+
+        val startContentW = (start.width - cw).coerceAtLeast(32).toFloat()
+        val startContentH = (start.height - ch).coerceAtLeast(32).toFloat()
+        val desiredContentH = ((startContentW - dx) * ratio + (startContentH + dy)) / (ratio * ratio + 1f)
+
+        val hLow = maxOf(minContentH, minContentW / ratio)
+        val hHigh = minOf(maxContentH, maxContentW / ratio)
+        val contentH = if (hLow <= hHigh) {
+            desiredContentH.coerceIn(hLow, hHigh)
+        } else {
+            hLow.coerceAtMost((screenHeight - ch).coerceAtLeast(32).toFloat())
+        }
+        val newW = (contentH * ratio + cw).roundToInt().coerceIn(minWindowWidth(), maxW)
+        val newH = (contentH + ch).roundToInt().coerceIn(minWindowHeight(), maxH)
+        window = clamp(
+            ApplicationWindowRect(
+                x = (rightEdge - newW).coerceAtLeast(0),
+                y = start.y,
+                width = newW,
+                height = newH
+            )
+        )
+    }
+
     fun minimize() { if (mode != ApplicationWindowMode.CLOSED) mode = ApplicationWindowMode.ICON }
     fun restore() { if (mode != ApplicationWindowMode.CLOSED) mode = ApplicationWindowMode.WINDOW }
     fun close() { mode = ApplicationWindowMode.CLOSED }

@@ -3,13 +3,129 @@ package com.example.globalminusone.browser
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.ViewParent
+import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * Strictly-ordered touch queue with latest-`ACTION_MOVE` coalescing:
+ * - Consecutive pending `ACTION_MOVE` events for the same `(streamKey)` are coalesced into a
+ *   single latest event (evicting and recycling the superseded frame immediately), eliminating
+ *   90/120Hz FIFO touch tail-lag.
+ * - Discrete transitions (`DOWN`, `POINTER_DOWN`, `POINTER_UP`, `UP`, `CANCEL`) are never dropped
+ *   or reordered relative to adjacent moves.
+ * - `ACTION_CANCEL` evicts trailing un-dispatched `ACTION_MOVE` events for the same stream so
+ *   cancellation executes promptly.
+ */
+internal class EmbeddedTouchCoalescer<E : Any, K : Any>(
+    private val schedule: (Runnable) -> Unit,
+    private val dispatch: (E) -> Unit,
+    private val recycle: (E) -> Unit
+) {
+    private class Entry<E : Any, K : Any>(
+        val event: E,
+        val streamKey: K,
+        val isMove: Boolean
+    )
+
+    private val lock = Any()
+    private val queue = ArrayDeque<Entry<E, K>>()
+    private var draining = false
+
+    fun enqueue(event: E, streamKey: K, isMove: Boolean, isCancel: Boolean) {
+        val evicted = ArrayList<E>(2)
+        val shouldSchedule: Boolean
+        synchronized(lock) {
+            evictSupersededMovesLocked(streamKey, isMove, isCancel, evicted)
+            if (!isMove && queue.size >= MAX_PENDING_DISCRETE) {
+                evicted.add(event)
+                shouldSchedule = false
+            } else {
+                queue.addLast(Entry(event, streamKey, isMove))
+                shouldSchedule = !draining
+                if (shouldSchedule) draining = true
+            }
+        }
+        evicted.forEach(recycle)
+        if (shouldSchedule) dispatchScheduledDrain()
+    }
+
+    private fun evictSupersededMovesLocked(
+        streamKey: K,
+        isMove: Boolean,
+        isCancel: Boolean,
+        evicted: MutableList<E>
+    ) {
+        if (isMove) {
+            val tail = queue.lastOrNull()
+            if (tail != null && tail.isMove && tail.streamKey == streamKey) {
+                evicted.add(queue.removeLast().event)
+            }
+            return
+        }
+        if (!isCancel) return
+        while (queue.isNotEmpty()) {
+            val tail = queue.last()
+            if (!tail.isMove || tail.streamKey != streamKey) break
+            evicted.add(queue.removeLast().event)
+        }
+    }
+
+    private fun dispatchScheduledDrain() {
+        try {
+            schedule { drainLoop() }
+        } catch (@Suppress("TooGenericExceptionCaught") err: RuntimeException) {
+            drainAllOnReject()
+            throw err
+        }
+    }
+
+    fun clearPending() {
+        val dropped: List<E>
+        synchronized(lock) {
+            dropped = queue.map { it.event }
+            queue.clear()
+        }
+        dropped.forEach(recycle)
+    }
+
+    fun pendingCount(): Int = synchronized(lock) { queue.size }
+
+    private fun drainAllOnReject() {
+        val dropped: List<E>
+        synchronized(lock) {
+            draining = false
+            dropped = queue.map { it.event }
+            queue.clear()
+        }
+        dropped.forEach(recycle)
+    }
+
+    private fun drainLoop() {
+        while (true) {
+            val next = synchronized(lock) {
+                if (queue.isEmpty()) {
+                    draining = false
+                    return
+                }
+                queue.removeFirst()
+            }
+            try {
+                dispatch(next.event)
+            } finally {
+                recycle(next.event)
+            }
+        }
+    }
+
+    companion object {
+        private const val MAX_PENDING_DISCRETE = 128
+    }
+}
 
 /**
  * Encapsulates host-to-remote touch projection, multi-touch validation (1..5 pointers),
- * content pan mode, throttled async touch injection, and synthetic `ACTION_CANCEL` recovery
- * for [ChromeSurfaceView].
+ * content pan mode, coalesced zero-backlog async touch injection, and synthetic `ACTION_CANCEL`
+ * recovery for [ChromeSurfaceView].
  */
 internal class EmbeddedSurfaceTouchDispatcher(
     private val ui: (() -> Unit) -> Unit,
@@ -24,7 +140,28 @@ internal class EmbeddedSurfaceTouchDispatcher(
     private val parentProvider: () -> ViewParent?,
     private val onCancelInjectError: (Exception) -> Unit = {}
 ) {
-    private val queuedTouch = AtomicInteger()
+    private data class QueuedRemoteTouch(
+        val remote: ChromeBridge.Client,
+        val token: Long,
+        val revision: Long,
+        val event: MotionEvent
+    )
+
+    private data class TouchStreamKey(val token: Long, val revision: Long)
+
+    // Pre-allocated UI-thread scratch buffers avoid per-MOVE heap churn at 90/120Hz.
+    private val scratchProperties = Array(MAX_POINTERS) { MotionEvent.PointerProperties() }
+    private val scratchCoords = Array(MAX_POINTERS) { MotionEvent.PointerCoords() }
+
+    private val coalescer = EmbeddedTouchCoalescer<QueuedRemoteTouch, TouchStreamKey>(
+        schedule = { runnable ->
+            val exec: Executor = executor()
+            exec.execute(runnable)
+        },
+        dispatch = ::dispatchQueuedTouch,
+        recycle = { it.event.recycle() }
+    )
+
     private var contentViewportListener: ((EmbeddedContentViewport) -> Unit)? = null
     private var contentPanModeListener: ((Boolean) -> Unit)? = null
     private var contentPanPointer = -1
@@ -103,6 +240,7 @@ internal class EmbeddedSurfaceTouchDispatcher(
     }
 
     fun resetOnStop() {
+        coalescer.clearPending()
         injectedGesture = false
         clearLocalGestureState()
     }
@@ -122,7 +260,7 @@ internal class EmbeddedSurfaceTouchDispatcher(
         displayWidth: Int,
         displayHeight: Int
     ): Boolean {
-        if (event.pointerCount !in 1..5) {
+        if (event.pointerCount !in 1..MAX_POINTERS) {
             cancelApplicationGesture(remote)
             finishContentPan(commit = false)
             return true
@@ -187,17 +325,17 @@ internal class EmbeddedSurfaceTouchDispatcher(
         displayWidth: Int,
         displayHeight: Int
     ): MotionEvent {
-        val properties = Array(event.pointerCount) { MotionEvent.PointerProperties().also { p -> event.getPointerProperties(it, p) } }
-        val coords = Array(event.pointerCount) { index ->
-            MotionEvent.PointerCoords().also { p ->
-                event.getPointerCoords(index, p)
-                p.x = fit.mapHostX(p.x, hostWidth, displayWidth)
-                p.y = fit.mapHostY(p.y, hostHeight, displayHeight)
-            }
+        val count = event.pointerCount
+        for (index in 0 until count) {
+            event.getPointerProperties(index, scratchProperties[index])
+            val coords = scratchCoords[index]
+            event.getPointerCoords(index, coords)
+            coords.x = fit.mapHostX(coords.x, hostWidth, displayWidth)
+            coords.y = fit.mapHostY(coords.y, hostHeight, displayHeight)
         }
         return MotionEvent.obtain(
-            gestureDownTime, event.eventTime, event.action, event.pointerCount,
-            properties, coords, event.metaState, event.buttonState, 1f, 1f, event.deviceId, event.edgeFlags,
+            gestureDownTime, event.eventTime, event.action, count,
+            scratchProperties, scratchCoords, event.metaState, event.buttonState, 1f, 1f, event.deviceId, event.edgeFlags,
             InputDevice.SOURCE_TOUCHSCREEN, event.flags
         )
     }
@@ -280,32 +418,37 @@ internal class EmbeddedSurfaceTouchDispatcher(
     }
 
     @Suppress("TooGenericExceptionCaught")
+    private fun dispatchQueuedTouch(queued: QueuedRemoteTouch) {
+        try {
+            if (!leaseValid(queued.token)) {
+                fail(queued.token, SecurityException("授权已失效"))
+            } else if (shouldInjectTouch(queued.event.actionMasked, queued.revision)) {
+                queued.remote.touch(queued.event)
+                updateInjectedGestureFlag(queued.token, queued.event.actionMasked)
+            }
+        } catch (error: Exception) {
+            handleTouchInjectionError(queued.remote, queued.token, queued.event, error)
+        }
+    }
+
+    @Suppress("TooGenericExceptionCaught")
     private fun enqueueTouch(remote: ChromeBridge.Client, token: Long, copy: MotionEvent) {
         val revision = presentation.revision
-        if (copy.actionMasked == MotionEvent.ACTION_MOVE && queuedTouch.get() >= MAX_QUEUED_MOVES) {
-            copy.recycle()
-            return
-        }
-        queuedTouch.incrementAndGet()
-        executor().execute {
-            try {
-                if (!leaseValid(token)) {
-                    fail(token, SecurityException("授权已失效"))
-                } else if (shouldInjectTouch(copy.actionMasked, revision)) {
-                    remote.touch(copy)
-                    updateInjectedGestureFlag(token, copy.actionMasked)
-                }
-            } catch (error: Exception) {
-                handleTouchInjectionError(remote, token, copy, error)
-            } finally {
-                copy.recycle()
-                queuedTouch.decrementAndGet()
-            }
+        val action = copy.actionMasked
+        try {
+            coalescer.enqueue(
+                event = QueuedRemoteTouch(remote, token, revision, copy),
+                streamKey = TouchStreamKey(token, revision),
+                isMove = action == MotionEvent.ACTION_MOVE,
+                isCancel = action == MotionEvent.ACTION_CANCEL
+            )
+        } catch (error: RuntimeException) {
+            operationFailed(token, error)
         }
     }
 
     companion object {
-        private const val MAX_QUEUED_MOVES = 64
+        private const val MAX_POINTERS = 5
         private val SUPPORTED_TOUCH_ACTIONS = intArrayOf(
             MotionEvent.ACTION_DOWN,
             MotionEvent.ACTION_MOVE,

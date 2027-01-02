@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
@@ -124,7 +125,33 @@ internal enum class ActionSheetPlacementEdge {
     ABOVE,
     RIGHT_OF,
     LEFT_OF,
+    NEAR_ANCHOR,
     CENTER_FALLBACK
+}
+
+/**
+ * Tracks a composable's live [LayoutCoordinates] so callers can read fresh `boundsInRoot()`
+ * at menu-open time even after draw-phase `graphicsLayer` panel/pager translations that do not
+ * re-fire `onGloballyPositioned`.
+ */
+internal class ActionSheetAnchorTracker {
+    private var coordinates: LayoutCoordinates? = null
+    private var fallbackBounds: Rect? = null
+
+    fun onPositioned(coords: LayoutCoordinates) {
+        if (!coords.isAttached) return
+        coordinates = coords
+        fallbackBounds = coords.boundsInRoot()
+    }
+
+    fun snapshotBoundsInRoot(): Rect? {
+        val live = coordinates?.takeIf { it.isAttached }?.boundsInRoot()
+        if (live != null && !live.isEmpty) {
+            fallbackBounds = live
+            return live
+        }
+        return fallbackBounds
+    }
 }
 
 internal data class ActionSheetPlacement(
@@ -227,6 +254,9 @@ internal fun computeActionSheetPlacement(
 
     val (placedX, placedY, edge) = selectAnchoredOffset(
         anchor = anchor,
+        anchorCy = anchorCy,
+        viewportH = viewportH,
+        safeMargin = safeMargin,
         sheetW = sheetW,
         sheetH = sheetH,
         safeGap = safeGap,
@@ -249,6 +279,9 @@ internal fun computeActionSheetPlacement(
 @Suppress("LongParameterList")
 private fun selectAnchoredOffset(
     anchor: Rect,
+    anchorCy: Float,
+    viewportH: Int,
+    safeMargin: Int,
     sheetW: Int,
     sheetH: Int,
     safeGap: Int,
@@ -262,31 +295,33 @@ private fun selectAnchoredOffset(
     spaceAbove: Float,
     spaceRight: Float,
     spaceLeft: Float
-): Triple<Int, Int, ActionSheetPlacementEdge> = when {
-    spaceBelow >= sheetH -> Triple(
-        alignedX,
-        (anchor.bottom + safeGap).roundToInt().coerceIn(minY, maxY),
-        ActionSheetPlacementEdge.BELOW
-    )
-    spaceAbove >= sheetH -> Triple(
-        alignedX,
-        (anchor.top - safeGap - sheetH).roundToInt().coerceIn(minY, maxY),
-        ActionSheetPlacementEdge.ABOVE
-    )
-    spaceRight >= sheetW || spaceLeft >= sheetW -> {
+): Triple<Int, Int, ActionSheetPlacementEdge> {
+    if (spaceBelow >= sheetH) {
+        return Triple(
+            alignedX,
+            (anchor.bottom + safeGap).roundToInt().coerceIn(minY, maxY),
+            ActionSheetPlacementEdge.BELOW
+        )
+    }
+    if (spaceAbove >= sheetH) {
+        val yAbove = (anchor.top - safeGap - sheetH).roundToInt().coerceIn(minY, maxY)
+        val safeViewportH = (viewportH - safeMargin * 2).coerceAtLeast(1)
+        val minComfortableAboveTop = minY + (safeViewportH * 0.25f).roundToInt()
+        if (yAbove >= minComfortableAboveTop || anchorCy < viewportH * 0.45f) {
+            return Triple(alignedX, yAbove, ActionSheetPlacementEdge.ABOVE)
+        }
+    }
+    if (spaceRight >= sheetW || spaceLeft >= sheetW) {
         val preferRight = spaceRight >= sheetW && (spaceRight >= spaceLeft || spaceLeft < sheetW)
-        if (preferRight) {
+        return if (preferRight) {
             Triple((anchor.right + safeGap).roundToInt().coerceIn(minX, maxX), alignedY, ActionSheetPlacementEdge.RIGHT_OF)
         } else {
             Triple((anchor.left - safeGap - sheetW).roundToInt().coerceIn(minX, maxX), alignedY, ActionSheetPlacementEdge.LEFT_OF)
         }
     }
-    maxOf(spaceBelow, spaceAbove) >= maxOf(spaceRight, spaceLeft) -> {
-        if (spaceBelow >= spaceAbove) Triple(alignedX, maxY, ActionSheetPlacementEdge.BELOW)
-        else Triple(alignedX, minY, ActionSheetPlacementEdge.ABOVE)
-    }
-    spaceRight >= spaceLeft -> Triple(maxX, alignedY, ActionSheetPlacementEdge.RIGHT_OF)
-    else -> Triple(minX, alignedY, ActionSheetPlacementEdge.LEFT_OF)
+    // Keep tall menus centered around the long-pressed anchor (clamped to safe bounds) rather
+    // than slamming lower/mid-screen cards to minY at the top edge of the screen.
+    return Triple(alignedX, alignedY, ActionSheetPlacementEdge.NEAR_ANCHOR)
 }
 
 internal fun resolveActionSheetMaxHeightDp(availableHeight: androidx.compose.ui.unit.Dp): androidx.compose.ui.unit.Dp {
@@ -409,14 +444,15 @@ private fun AppContextActionSheetOverlay(
                 .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
-                .onGloballyPositioned { if (it.isAttached) hostBounds = it.boundsInRoot() }
         ) {
             val safeMaxWidth = (maxWidth - 20.dp).coerceAtLeast(200.dp)
             val sheetMaxWidth = minOf(288.dp, safeMaxWidth)
             val sheetMinWidth = minOf(236.dp, sheetMaxWidth)
             val sheetMaxHeight = resolveActionSheetMaxHeightDp(maxHeight)
             Layout(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned { if (it.isAttached) hostBounds = it.boundsInRoot() },
                 content = {
                     ActionSheetSurfaceCard(
                         model = model,

@@ -57,6 +57,7 @@ import com.example.globalminusone.ui.panel.editor.CardDestructiveAction
 import com.example.globalminusone.ui.panel.editor.CardDestructiveRequest
 import com.example.globalminusone.ui.panel.editor.ConfirmationWriteResult
 import com.example.globalminusone.ui.panel.editor.confirmCardDestructiveAction
+import com.example.globalminusone.ui.panel.cards.ActionSheetAnchorTracker
 import com.example.globalminusone.ui.panel.cards.AppContextActionSheetHost
 import com.example.globalminusone.ui.panel.cards.AppContextSheetAction
 import com.example.globalminusone.ui.panel.cards.AppContextSheetModel
@@ -123,7 +124,12 @@ internal fun NestedContainerContent(
     val dropCellRef = remember(container.id) { arrayOfNulls<Pair<Int, Int>>(1) }
     var quickMenuChildId by remember(container.id) { mutableStateOf<String?>(null) }
     var quickMenuSubView by remember(container.id) { mutableStateOf("") }
-    val childAnchorBounds = remember(container.id) { mutableStateMapOf<String, Rect>() }
+    var quickMenuAnchorBounds by remember(container.id) { mutableStateOf<Rect?>(null) }
+    val childAnchorTrackers = remember(container.id) { mutableMapOf<String, ActionSheetAnchorTracker>() }
+    val openChildQuickMenu: (String) -> Unit = { childId ->
+        quickMenuAnchorBounds = childAnchorTrackers[childId]?.snapshotBoundsInRoot()
+        quickMenuChildId = childId
+    }
     val liveSourcePageId = resolveSourcePageId(state.pages, pageIndex, container.id)
     val livePageIndex = resolveLiveEffectivePageIndex(state.pages, liveSourcePageId, pageIndex, container.id)
     val containerAccessible = isLiveContainerAccessible(hasLayoutActions = true, effectivePageIndex = livePageIndex)
@@ -133,7 +139,7 @@ internal fun NestedContainerContent(
         uniqueChildren.mapTo(HashSet()) { it.id }
     }
     LaunchedEffect(state.layoutLocked, containerAccessible, quickMenuChildId, activeId, childIds) {
-        childAnchorBounds.keys.retainAll(childIds)
+        childAnchorTrackers.keys.retainAll(childIds)
         val staleActive = activeId != null && activeId !in childIds
         val staleMenu = quickMenuChildId != null && quickMenuChildId !in childIds
         if (state.layoutLocked || !containerAccessible || staleActive) {
@@ -510,7 +516,9 @@ internal fun NestedContainerContent(
                     ) {
                         Box(
                             Modifier.fillMaxSize()
-                                .onGloballyPositioned { if (it.isAttached) childAnchorBounds[child.id] = it.boundsInRoot() }
+                                .onGloballyPositioned { coords ->
+                                    childAnchorTrackers.getOrPut(child.id) { ActionSheetAnchorTracker() }.onPositioned(coords)
+                                }
                                 .cardLongPressToEdit(
                                 key = Triple(container.id, child.id, editing),
                                 enabled = !state.layoutLocked && !editing && !appTarget && !child.type.isContainerType(),
@@ -518,7 +526,7 @@ internal fun NestedContainerContent(
                                 requireIdleOwnership = false
                             ) {
                                 layoutActions.selectComponent(child.id)
-                                quickMenuChildId = child.id
+                                openChildQuickMenu(child.id)
                             }
                         ) {
                             CompositionLocalProvider(
@@ -533,7 +541,7 @@ internal fun NestedContainerContent(
                             if (editing && !(grid && isContainerGridIconItem(child))) IconButton(
                                 onClick = {
                                     layoutActions.selectComponent(child.id)
-                                    quickMenuChildId = child.id
+                                    openChildQuickMenu(child.id)
                                 },
                                 modifier = Modifier.align(Alignment.TopEnd).size(48.dp)
                             ) {
@@ -639,7 +647,7 @@ internal fun NestedContainerContent(
                 }
             ),
             onDismiss = { quickMenuChildId = null; quickMenuSubView = "" },
-            anchorBoundsInRoot = menuChild?.let { childAnchorBounds[it.id] }
+            anchorBoundsInRoot = quickMenuAnchorBounds ?: menuChild?.let { childAnchorTrackers[it.id]?.snapshotBoundsInRoot() }
         )
     }
 }

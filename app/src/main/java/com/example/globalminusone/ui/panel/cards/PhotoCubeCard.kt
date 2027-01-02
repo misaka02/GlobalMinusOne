@@ -18,7 +18,6 @@ import com.example.globalminusone.ui.AppIcons as Icons
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -106,8 +105,9 @@ fun PhotoCubeCard(
         }
     }
     var menuOpen by remember { mutableStateOf(false) }
-    var cardAnchorBounds by remember(item.id) { mutableStateOf<Rect?>(null) }
-    var menuButtonBounds by remember(item.id) { mutableStateOf<Rect?>(null) }
+    val cardAnchorTracker = remember(item.id) { ActionSheetAnchorTracker() }
+    val menuButtonTracker = remember(item.id) { ActionSheetAnchorTracker() }
+    var menuAnchorBounds by remember(item.id) { mutableStateOf<Rect?>(null) }
     val panelOpen = LocalPanelOpen.current
     LaunchedEffect(panelOpen, effectiveEditMode) {
         if (!panelOpen || effectiveEditMode) menuOpen = false
@@ -142,9 +142,9 @@ fun PhotoCubeCard(
             )
         ),
         onDismiss = { menuOpen = false },
-        anchorBoundsInRoot = menuButtonBounds ?: cardAnchorBounds
+        anchorBoundsInRoot = menuAnchorBounds
     )
-    Box(Modifier.fillMaxSize().onGloballyPositioned { if (it.isAttached) cardAnchorBounds = it.boundsInRoot() }) {
+    Box(Modifier.fillMaxSize().onGloballyPositioned(cardAnchorTracker::onPositioned)) {
         Box(Modifier.fillMaxSize().clickable(enabled = !effectiveEditMode) {
             if (uris.isEmpty() || failed.size == uris.size) onChoose()
             else if (uris.size > 1) index = nextPhotoCubeIndex(index, uris.size)
@@ -158,10 +158,13 @@ fun PhotoCubeCard(
                 .align(Alignment.TopEnd)
                 .padding(6.dp)
                 .size(28.dp)
-                .onGloballyPositioned { if (it.isAttached) menuButtonBounds = it.boundsInRoot() }
+                .onGloballyPositioned(menuButtonTracker::onPositioned)
                 .clip(CircleShape)
                 .background(Color.Black.copy(alpha = 0.38f))
-                .clickable(enabled = !effectiveEditMode) { menuOpen = true },
+                .clickable(enabled = !effectiveEditMode) {
+                    menuAnchorBounds = menuButtonTracker.snapshotBoundsInRoot() ?: cardAnchorTracker.snapshotBoundsInRoot()
+                    menuOpen = true
+                },
             contentAlignment = Alignment.Center
         ) {
             Icon(Icons.MoreVert, "图片魔方设置", tint = Color.White, modifier = Modifier.size(16.dp))

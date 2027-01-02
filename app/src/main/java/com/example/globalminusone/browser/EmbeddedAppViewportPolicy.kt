@@ -16,18 +16,29 @@ internal object EmbeddedAppViewportPolicy {
     /** Real reflow preserves host aspect while guaranteeing a usable logical
      * viewport. Extra pixels reduce density-independent crowding, not the host
      * window; the existing projection maps this canvas back into the content box. */
-    fun reflow(hostWidth: Int, hostHeight: Int, hostDensityDpi: Int): Viewport {
+    fun reflow(
+        hostWidth: Int,
+        hostHeight: Int,
+        hostDensityDpi: Int,
+        renderScale: Float = 1.0f
+    ): Viewport {
         val w = hostWidth.coerceAtLeast(1).toDouble()
         val h = hostHeight.coerceAtLeast(1).toDouble()
         val density = hostDensityDpi.coerceIn(72, 640)
+        val scale = renderScale.takeIf { it.isFinite() }?.coerceIn(MIN_RENDER_SCALE, 1.0f)?.toDouble() ?: 1.0
         val minWidthDp = if (w > h) 640.0 else 360.0
         val minHeightDp = if (w > h) 360.0 else 640.0
         val grow = max(1.0, max(minWidthDp * density / (160 * w), minHeightDp * density / (160 * h)))
-        val rasterScale = min(1.0, min(MAX_EDGE / max(w * grow, h * grow),
-            sqrt((MAX_PIXELS - 8192).toDouble() / (w * grow * h * grow))))
+        val budgetScale = min(
+            MAX_EDGE / max(w * grow, h * grow),
+            sqrt((MAX_PIXELS - 8192).toDouble() / (w * grow * h * grow))
+        )
+        val minDpiScale = 72.0 / density
+        val rasterScale = min(min(scale, 1.0), budgetScale).coerceAtLeast(min(minDpiScale, budgetScale))
         val dpi = floor(density * rasterScale).toInt().coerceIn(72, 640)
-        var width = ceil(w * grow * rasterScale).toInt().coerceIn(64, MAX_EDGE)
-        var height = ceil(h * grow * rasterScale).toInt().coerceIn(64, MAX_EDGE)
+        val effectiveRaster = dpi.toDouble() / density
+        var width = ceil(w * grow * effectiveRaster).toInt().coerceIn(64, MAX_EDGE)
+        var height = ceil(h * grow * effectiveRaster).toInt().coerceIn(64, MAX_EDGE)
         if (width.toLong() * height > MAX_PIXELS) {
             if (width >= height) {
                 width = (MAX_PIXELS / height).toInt().coerceIn(64, MAX_EDGE)
@@ -38,17 +49,24 @@ internal object EmbeddedAppViewportPolicy {
         return Viewport(width, height, dpi)
     }
 
-    fun create(displayWidth: Int, displayHeight: Int, hostDensityDpi: Int): Viewport {
+    fun create(
+        displayWidth: Int,
+        displayHeight: Int,
+        hostDensityDpi: Int,
+        renderScale: Float = 1.0f
+    ): Viewport {
         val w = displayWidth.coerceAtLeast(1).toDouble()
         val h = displayHeight.coerceAtLeast(1).toDouble()
         val hostDpi = hostDensityDpi.coerceIn(72, 640)
-        // Normal phones keep their native resolution and density, reducing the
-        // mismatch with third-party ApplicationContext's cached primary metrics.
+        val scale = renderScale.takeIf { it.isFinite() }?.coerceIn(MIN_RENDER_SCALE, 1.0f)?.toDouble() ?: 1.0
+        // Preserve logical dp identically while scaling raster pixels & density proportionally
+        // when renderScale < 1.0f (slashing VirtualDisplay GPU fill rate without layout distortion).
         val shortDp = max(360.0, min(w, h) * 160 / hostDpi)
         val longDp = max(720.0, shortDp * max(w, h) / min(w, h))
         val edgeDpi = MAX_EDGE * 160 / longDp
         val areaDpi = sqrt(MAX_PIXELS / (shortDp * longDp)) * 160
-        var dpi = floor(min(hostDpi.toDouble(), min(edgeDpi, areaDpi))).toInt().coerceIn(72, 640)
+        val scaledHostDpi = hostDpi.toDouble() * scale
+        var dpi = floor(min(scaledHostDpi, min(edgeDpi, areaDpi))).toInt().coerceIn(72, 640)
         fun pixels(dp: Double) = ceil(dp * dpi / 160).toInt().coerceIn(64, MAX_EDGE)
         // Ceil of each edge can add a row/column beyond the pixel budget.
         while (dpi > 72 && pixels(shortDp).toLong() * pixels(longDp) > MAX_PIXELS) dpi--
@@ -61,4 +79,6 @@ internal object EmbeddedAppViewportPolicy {
         }
         return if (w <= h) Viewport(shortPx, longPx, dpi) else Viewport(longPx, shortPx, dpi)
     }
+
+    private const val MIN_RENDER_SCALE = 0.50f
 }

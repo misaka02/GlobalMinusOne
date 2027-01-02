@@ -29,6 +29,8 @@ import androidx.compose.ui.platform.ViewCompositionStrategy
 import com.example.globalminusone.browser.ChromeSurfaceView
 import com.example.globalminusone.browser.EmbeddedApplicationTarget
 import com.example.globalminusone.browser.EmbeddedContentViewport
+import com.example.globalminusone.browser.EmbeddedRenderSurfaceMode
+import com.example.globalminusone.browser.EmbeddedWindowRenderConfig
 import com.example.globalminusone.core.async.runCatchingCancellable
 import com.example.globalminusone.core.ports.OverlayMountHandle
 import com.example.globalminusone.data.MinusOneRepository
@@ -72,6 +74,8 @@ internal interface EmbeddedWindowHostCallbacks {
 
     fun displayBounds(): Rect
     fun currentDisplayGestureMetrics(): EmbeddedDisplayGestureMetrics
+    fun currentRenderConfig(): EmbeddedWindowRenderConfig
+    fun updateRenderConfig(config: EmbeddedWindowRenderConfig)
     fun isAuthorizationUiHidden(): Boolean
     fun isActiveWindow(window: EmbeddedApplicationWindow): Boolean
     fun setActiveWindow(window: EmbeddedApplicationWindow?)
@@ -463,8 +467,8 @@ internal class EmbeddedApplicationWindow(
             contentDescription = "拖动${target.label}小窗"
         }
         header.addView(label, LinearLayout.LayoutParams(0, dp(HEADER_HEIGHT_DP), 1f))
-        installDrag(handleView, resize = false)
-        installDrag(label, resize = false)
+        installDrag(handleView, resizeMode = RESIZE_MODE_MOVE)
+        installDrag(label, resizeMode = RESIZE_MODE_MOVE)
         addHeaderBtn(FloatingChromeIcon.MINIMIZE, 34, "缩成悬浮图标") { minimize() }
         addHeaderBtn(FloatingChromeIcon.MORE, 34, "小窗操作") { showMenu(it) }
         addHeaderBtn(FloatingChromeIcon.CLOSE, 34, "关闭${target.label}小窗") { closeThis() }
@@ -477,34 +481,43 @@ internal class EmbeddedApplicationWindow(
         column.addView(footerDiv, LinearLayout.LayoutParams(-1, (1f * density).roundToInt().coerceAtLeast(1)))
 
         val footerBar = FrameLayout(themed)
+        val resizeLeft = ImageView(themed).apply {
+            setImageDrawable(FloatingChromeIconDrawable(FloatingChromeIcon.RESIZE_GRIP_LEFT, density))
+            scaleType = ImageView.ScaleType.FIT_START
+            setPadding(dp(10), dp(5), dp(14), dp(5))
+            contentDescription = "左下角拖动调整小窗大小"
+        }
+        installDrag(resizeLeft, resizeMode = RESIZE_MODE_LEFT)
         val hintLabel = TextView(themed).apply {
             textSize = 10.5f
-            gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            setPadding(dp(10), 0, dp(4), 0)
+            gravity = Gravity.CENTER
+            setPadding(dp(4), 0, dp(4), 0)
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             setOnClickListener { if (movingContent) setMovingContent(false) }
         }
         contentHintLabel = hintLabel
-        installDrag(hintLabel, resize = false, enabled = { !movingContent })
+        installDrag(hintLabel, resizeMode = RESIZE_MODE_MOVE, enabled = { !movingContent })
         updateContentHint()
         val resize = ImageView(themed).apply {
             setImageDrawable(FloatingChromeIconDrawable(FloatingChromeIcon.RESIZE_GRIP, density))
             scaleType = ImageView.ScaleType.FIT_END
-            setPadding(dp(16), dp(5), dp(10), dp(5))
-            contentDescription = "拖动调整小窗大小"
+            setPadding(dp(14), dp(5), dp(10), dp(5))
+            contentDescription = "右下角拖动调整小窗大小"
         }
-        installDrag(resize, resize = true)
-        val hintLp = FrameLayout.LayoutParams(-1, -1, Gravity.START or Gravity.CENTER_VERTICAL).apply {
-            rightMargin = dp(56)
+        installDrag(resize, resizeMode = RESIZE_MODE_RIGHT)
+        val hintLp = FrameLayout.LayoutParams(-1, -1, Gravity.CENTER).apply {
+            leftMargin = dp(48)
+            rightMargin = dp(48)
         }
+        footerBar.addView(resizeLeft, FrameLayout.LayoutParams(dp(48), -1, Gravity.START or Gravity.CENTER_VERTICAL))
         footerBar.addView(hintLabel, hintLp)
-        footerBar.addView(resize, FrameLayout.LayoutParams(dp(56), -1, Gravity.END or Gravity.CENTER_VERTICAL))
+        footerBar.addView(resize, FrameLayout.LayoutParams(dp(48), -1, Gravity.END or Gravity.CENTER_VERTICAL))
         column.addView(footerBar, LinearLayout.LayoutParams(-1, dp(RESIZE_BAR_HEIGHT_DP)))
 
         chromeRefs = FloatingChromeViewRefs(
             root, frame, border, column, header, handleView,
-            label, buttons, headerDiv, footerBar, footerDiv, hintLabel, resize
+            label, buttons, headerDiv, footerBar, footerDiv, hintLabel, resizeLeft, resize
         )
         root.addView(column, FrameLayout.LayoutParams(-1, -1))
         root.isFocusable = false
@@ -516,6 +529,7 @@ internal class EmbeddedApplicationWindow(
         native?.setContentPanModeListener(null)
         native?.setCanvasSizeListener(null)
         native = view
+        view?.setRenderConfig(host.currentRenderConfig())
         view?.setHostGeometryChanging(geometryGestureActive)
         view?.setContentReflowEnabled(userUnlockedAspectRatio)
         view?.setCanvasSizeListener { syncLockedCanvasAspectRatio() }
@@ -574,10 +588,11 @@ internal class EmbeddedApplicationWindow(
         native?.setHostGeometryChanging(false)
     }
 
-    private fun installDrag(view: View, resize: Boolean, enabled: () -> Boolean = { true }) {
+    private fun installDrag(view: View, resizeMode: Int, enabled: () -> Boolean = { true }) {
         var originX = 0f
         var originY = 0f
         var start: ApplicationWindowRect? = null
+        val isResize = resizeMode != RESIZE_MODE_MOVE
         view.setOnTouchListener { _, event ->
             if (!enabled()) return@setOnTouchListener false
             when (event.actionMasked) {
@@ -587,7 +602,7 @@ internal class EmbeddedApplicationWindow(
                     recoveryAttempts = 0
                     originX = event.rawX
                     originY = event.rawY
-                    if (resize) syncLiveChromeInsetsForResize()
+                    if (isResize) syncLiveChromeInsetsForResize()
                     start = placement.window
                     geometryGestureActive = true
                     native?.setHostGeometryChanging(true)
@@ -595,7 +610,11 @@ internal class EmbeddedApplicationWindow(
                 MotionEvent.ACTION_MOVE -> start?.let { s ->
                     val dx = (event.rawX - originX).roundToInt()
                     val dy = (event.rawY - originY).roundToInt()
-                    if (resize) placement.resizeWindow(s, dx, dy) else placement.moveWindow(s, dx, dy)
+                    when (resizeMode) {
+                        RESIZE_MODE_RIGHT -> placement.resizeWindow(s, dx, dy)
+                        RESIZE_MODE_LEFT -> placement.resizeWindowFromLeft(s, dx, dy)
+                        else -> placement.moveWindow(s, dx, dy)
+                    }
                     scheduleCoalescedLayoutSync()
                 }
                 MotionEvent.ACTION_UP -> {
@@ -766,7 +785,7 @@ internal class EmbeddedApplicationWindow(
         val focused = !hidden && host.isActiveWindow(this)
         native?.setHostPresentationVisible(!hidden && !rootParked)
         applyWindowBounds()
-        params.alpha = if (hidden) 0f else 1f
+        params.alpha = if (hidden) 0f else host.currentRenderConfig().sanitized().windowAlpha
         params.flags = applicationWindowFocusFlags(
             current = params.flags,
             hidden = hidden,
@@ -847,11 +866,25 @@ internal class EmbeddedApplicationWindow(
         host.onWindowClosed(this)
     }
 
+    fun applyRenderConfig(config: EmbeddedWindowRenderConfig) {
+        if (disposed || updateFailed) return
+        native?.setRenderConfig(config)
+        updateContentHint()
+        applyWindowFlags()
+    }
+
     private fun updateContentHint() {
+        val cfg = host.currentRenderConfig().sanitized()
+        val scalePct = (cfg.renderScale * 100).roundToInt()
+        val engineTag = if (cfg.effectiveSurfaceMode(contentViewport.zoom) == EmbeddedRenderSurfaceMode.SURFACE_VIEW) {
+            "零拷贝"
+        } else {
+            "兼容"
+        }
         contentHintLabel?.text = if (movingContent) "退出移动"
-        else "内容${if (contentViewport.zoom == 1f) "适配" else "${(contentViewport.zoom * 100).roundToInt()}%"} · 右下角缩放"
+        else "$engineTag ${scalePct}% · ${if (contentViewport.zoom == 1f) "适配" else "${(contentViewport.zoom * 100).roundToInt()}%"}"
         contentHintLabel?.contentDescription = if (movingContent) "正在移动画面，拖动调整位置，点按返回应用操作"
-        else "右下角调整窗口大小，内容显示选项在小窗菜单"
+        else "左右底角可缩放窗口，渲染与透明度在小窗菜单调整"
     }
 
     private fun setMovingContent(moving: Boolean) {
@@ -915,11 +948,12 @@ internal class EmbeddedApplicationWindow(
         saveCurrentGeometry()
     }
 
-    private fun handleMenuAction(action: Int, zoom: Float, canToggleRatio: Boolean) {
+    private fun handleMenuAction(action: Int, value: Float, canToggleRatio: Boolean) {
+        if (handleRenderMenuAction(action, value)) return
         when (action) {
             MENU_ACTION_TOGGLE_MINIMIZE -> if (minimized) restore() else minimize()
             MENU_ACTION_OPEN_FULLSCREEN -> openFullscreenAndClose()
-            MENU_ACTION_SELECT_ZOOM -> setContentZoom(zoom)
+            MENU_ACTION_SELECT_ZOOM -> setContentZoom(value)
             MENU_ACTION_TOGGLE_PAN -> setMovingContent(!movingContent)
             MENU_ACTION_TOGGLE_RATIO -> if (canToggleRatio) toggleAspectRatioLock()
             MENU_ACTION_FLOAT_ICON -> if (minimized) { placement.floatIcon(); updateIcon() } else minimize()
@@ -927,6 +961,21 @@ internal class EmbeddedApplicationWindow(
             MENU_ACTION_DOCK_RIGHT -> dock(false)
             MENU_ACTION_CLOSE_WINDOW -> closeThis()
         }
+    }
+
+    private fun handleRenderMenuAction(action: Int, value: Float): Boolean {
+        val cfg = host.currentRenderConfig().sanitized()
+        val updated = when (action) {
+            MENU_ACTION_SELECT_RENDER_MODE -> {
+                val mode = if (value < 0.5f) EmbeddedRenderSurfaceMode.SURFACE_VIEW else EmbeddedRenderSurfaceMode.TEXTURE_VIEW
+                cfg.copy(surfaceMode = mode)
+            }
+            MENU_ACTION_SELECT_RENDER_SCALE -> cfg.copy(renderScale = value)
+            MENU_ACTION_SELECT_WINDOW_ALPHA -> cfg.copy(windowAlpha = value)
+            else -> return false
+        }
+        host.updateRenderConfig(updated)
+        return true
     }
 
     private fun showMenu(anchor: View) {
@@ -939,9 +988,10 @@ internal class EmbeddedApplicationWindow(
             currentZoom = contentViewport.zoom,
             movingContent = movingContent,
             showAspectRatioToggle = canToggleRatio,
-            aspectRatioLocked = placement.aspectRatioLocked
+            aspectRatioLocked = placement.aspectRatioLocked,
+            renderConfig = host.currentRenderConfig()
         )
-        val menuHandler = FloatingMenuHandler { action, zoom -> handleMenuAction(action, zoom, canToggleRatio) }
+        val menuHandler = FloatingMenuHandler { action, value -> handleMenuAction(action, value, canToggleRatio) }
         popup = showFloatingWindowActionMenu(themed, anchor, density, latestPanelStyle, menuState, menuHandler).apply {
             setOnDismissListener { if (popup === this) popup = null }
         }
@@ -1101,5 +1151,8 @@ internal class EmbeddedApplicationWindow(
     companion object {
         private const val HEADER_HEIGHT_DP = 44
         private const val RESIZE_BAR_HEIGHT_DP = 28
+        private const val RESIZE_MODE_MOVE = 0
+        private const val RESIZE_MODE_RIGHT = 1
+        private const val RESIZE_MODE_LEFT = 2
     }
 }
