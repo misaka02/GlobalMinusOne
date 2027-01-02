@@ -255,7 +255,7 @@ internal fun ComponentWrapperContent(
         ?.takeIf { LocalContainerGridIconCell.current && item.type == ComponentType.FOLDER }
         ?.labelGapDp ?: 6
 
-    var showMenu by remember { mutableStateOf(false) }
+    var showMenu by remember(item.id) { mutableStateOf(false) }
     var menuSubView by remember(item.id) { mutableStateOf("") }
     val anchorTracker = remember(item.id) { ActionSheetAnchorTracker() }
     var cardAnchorBounds by remember(item.id) { mutableStateOf<Rect?>(null) }
@@ -274,7 +274,7 @@ internal fun ComponentWrapperContent(
         canBindOrdinaryHold = canBindOrdinaryHold,
         slotInteraction = slotInteraction,
         onOpenMenu = openCardMenu,
-        onResetMenu = { showMenu = false; menuSubView = "" },
+        onResetMenu = { showMenu = false; menuSubView = ""; cardAnchorBounds = null },
         onClearSubView = { menuSubView = "" }
     )
 

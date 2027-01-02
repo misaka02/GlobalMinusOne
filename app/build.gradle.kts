@@ -44,8 +44,8 @@ android {
         minSdk = 26
         targetSdk = 37
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 206
-        versionName = "3.0.3"
+        versionCode = 207
+        versionName = "3.0.4"
         resValue("string", "app_name", "全局负一屏$appLabelSuffix")
         resValue("string", "accessibility_service_label", "全局负一屏增强服务$appLabelSuffix")
         resValue("string", "tile_label", "全局负一屏$appLabelSuffix")

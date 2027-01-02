@@ -2,6 +2,7 @@ package com.example.globalminusone.ui.panel.container
 
 import androidx.compose.animation.core.Animatable
 import androidx.compose.runtime.*
+import androidx.compose.ui.geometry.Rect
 import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.policy.ContainerPopupBounds
@@ -15,6 +16,11 @@ internal class CompactCurtainState {
 internal class ContainerPresentation {
     private val curtains = mutableStateMapOf<String, CompactCurtainState>()
     var panelBounds by mutableStateOf<ContainerPopupBounds?>(null)
+    /**
+     * Settled panel bounds in root coordinates (independent of draw-phase `graphicsLayer` slide-in
+     * translations) so anchored overlays/menus always know the exact live panel frame.
+     */
+    var settledPanelBoundsInRoot: Rect? = null
     fun curtain(id: String) = curtains.getOrPut(id) { CompactCurtainState() }
     fun fractions(): Map<String, Float> =
         curtains.mapValues { it.value.progress.value }.filterValues { it > 0f }

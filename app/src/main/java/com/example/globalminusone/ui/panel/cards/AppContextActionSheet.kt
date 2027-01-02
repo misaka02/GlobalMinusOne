@@ -67,6 +67,7 @@ import com.example.globalminusone.data.ComponentItem
 import com.example.globalminusone.data.ComponentType
 import com.example.globalminusone.data.ContainerLayoutType
 import com.example.globalminusone.data.PageLayoutType
+import com.example.globalminusone.data.TriggerSide
 import com.example.globalminusone.data.isContainerType
 import com.example.globalminusone.data.policy.LauncherCardPresentationMode
 import com.example.globalminusone.data.policy.POPOUT_CAPABLE_CARD_TYPES
@@ -86,7 +87,9 @@ import com.example.globalminusone.ui.panel.PanelBackEffect
 import com.example.globalminusone.ui.panel.PanelOverlayRadii
 import com.example.globalminusone.ui.panel.PanelOverlayTokens
 import com.example.globalminusone.ui.panel.PortalLayerTier
+import com.example.globalminusone.ui.panel.container.LocalContainerPresentation
 import com.example.globalminusone.ui.panel.editor.CardDestructiveAction
+import com.example.globalminusone.ui.panel.keyboard.LocalPanelActiveSide
 import com.example.globalminusone.ui.panel.currentPanelOverlayTokens
 import com.example.globalminusone.ui.shared.GmoHairlineDivider
 import com.example.globalminusone.ui.shared.WorkspaceFallbackDialogHost
@@ -132,25 +135,32 @@ internal enum class ActionSheetPlacementEdge {
 /**
  * Tracks a composable's live [LayoutCoordinates] so callers can read fresh `boundsInRoot()`
  * at menu-open time even after draw-phase `graphicsLayer` panel/pager translations that do not
- * re-fire `onGloballyPositioned`.
+ * re-fire `onGloballyPositioned`. Detached or empty coordinates immediately clear stale state
+ * and yield `null` so callers fall back cleanly instead of reusing offscreen coordinates.
  */
 internal class ActionSheetAnchorTracker {
     private var coordinates: LayoutCoordinates? = null
-    private var fallbackBounds: Rect? = null
 
     fun onPositioned(coords: LayoutCoordinates) {
-        if (!coords.isAttached) return
+        if (!coords.isAttached) {
+            coordinates = null
+            return
+        }
         coordinates = coords
-        fallbackBounds = coords.boundsInRoot()
+    }
+
+    fun clear() {
+        coordinates = null
     }
 
     fun snapshotBoundsInRoot(): Rect? {
-        val live = coordinates?.takeIf { it.isAttached }?.boundsInRoot()
-        if (live != null && !live.isEmpty) {
-            fallbackBounds = live
-            return live
+        val coords = coordinates ?: return null
+        if (!coords.isAttached) {
+            coordinates = null
+            return null
         }
-        return fallbackBounds
+        val live = coords.boundsInRoot()
+        return live.takeUnless { it.isEmpty }
     }
 }
 
@@ -209,17 +219,22 @@ private fun sanitizeAnchorInViewport(anchor: Rect?, viewportW: Int, viewportH: I
 }
 
 /**
- * Pixel-accurate anchored placement for card/app context menus:
- * prefers opening directly below -> above -> right/left of the long-pressed anchor within safe
- * viewport bounds, falling back to centered placement when no valid anchor exists (never pinned
- * to a fixed corner).
+ * Panel-aware anchored placement for card/app context menus:
+ * - Horizontally keeps menus anchored to the active panel side/bounds (so half-screen right/left
+ *   panels never push menus out across the center of the screen).
+ * - Vertically opens directly below when space allows, opens above only when staying comfortably
+ *   within the panel / lower thumb zone, uses side placement on wide/landscape screens, and
+ *   otherwise anchors cleanly starting at the long-pressed item (`anchor.top` clamped to safe
+ *   bounds) so half-screen bottom panels never fling menus into the upper-middle screen.
  */
 internal fun computeActionSheetPlacement(
     anchorInSafeArea: Rect?,
     sheetSize: IntSize,
     viewportSize: IntSize,
     marginPx: Int,
-    gapPx: Int
+    gapPx: Int,
+    panelBoundsInSafeArea: Rect? = null,
+    activeSide: TriggerSide? = null
 ): ActionSheetPlacement {
     val viewportW = viewportSize.width.coerceAtLeast(1)
     val viewportH = viewportSize.height.coerceAtLeast(1)
@@ -243,10 +258,21 @@ internal fun computeActionSheetPlacement(
             edge = ActionSheetPlacementEdge.CENTER_FALLBACK
         )
 
+    val panel = sanitizeAnchorInViewport(panelBoundsInSafeArea, viewportW, viewportH)
+        ?.takeIf { isAnchorInsidePanel(anchor, it) }
     val anchorCx = (anchor.left + anchor.right) * 0.5f
     val anchorCy = (anchor.top + anchor.bottom) * 0.5f
-    val alignedX = (anchorCx - sheetW * 0.5f).roundToInt().coerceIn(minX, maxX)
+    val alignedX = resolveHorizontalPlacementX(
+        anchorCx = anchorCx,
+        sheetW = sheetW,
+        viewportW = viewportW,
+        minX = minX,
+        maxX = maxX,
+        panel = panel,
+        activeSide = activeSide
+    )
     val alignedY = (anchorCy - sheetH * 0.5f).roundToInt().coerceIn(minY, maxY)
+    val nearAnchorY = anchor.top.roundToInt().coerceIn(minY, maxY)
     val spaceBelow = (viewportH - safeMargin) - (anchor.bottom + safeGap)
     val spaceAbove = (anchor.top - safeGap) - safeMargin
     val spaceRight = (viewportW - safeMargin) - (anchor.right + safeGap)
@@ -262,6 +288,7 @@ internal fun computeActionSheetPlacement(
         safeGap = safeGap,
         alignedX = alignedX,
         alignedY = alignedY,
+        nearAnchorY = nearAnchorY,
         minX = minX,
         maxX = maxX,
         minY = minY,
@@ -269,11 +296,51 @@ internal fun computeActionSheetPlacement(
         spaceBelow = spaceBelow,
         spaceAbove = spaceAbove,
         spaceRight = spaceRight,
-        spaceLeft = spaceLeft
+        spaceLeft = spaceLeft,
+        panel = panel
     )
     val pivotX = ((anchorCx - placedX) / sheetW.toFloat()).coerceIn(0.12f, 0.88f)
     val pivotY = ((anchorCy - placedY) / sheetH.toFloat()).coerceIn(0.12f, 0.88f)
     return ActionSheetPlacement(IntOffset(placedX, placedY), pivotX, pivotY, edge)
+}
+
+private fun isAnchorInsidePanel(anchor: Rect, panel: Rect): Boolean {
+    val tolerance = 48f
+    val cx = (anchor.left + anchor.right) * 0.5f
+    val cy = (anchor.top + anchor.bottom) * 0.5f
+    return cx in (panel.left - tolerance)..(panel.right + tolerance) &&
+        cy in (panel.top - tolerance)..(panel.bottom + tolerance)
+}
+
+private fun resolveHorizontalPlacementX(
+    anchorCx: Float,
+    sheetW: Int,
+    viewportW: Int,
+    minX: Int,
+    maxX: Int,
+    panel: Rect?,
+    activeSide: TriggerSide?
+): Int {
+    val centeredOnAnchor = (anchorCx - sheetW * 0.5f).roundToInt().coerceIn(minX, maxX)
+    if (panel != null) {
+        val panelLeft = panel.left.roundToInt().coerceIn(minX, maxX)
+        val panelRightEdgeX = (panel.right.roundToInt() - sheetW).coerceIn(minX, maxX)
+        if (panel.width >= sheetW) {
+            return centeredOnAnchor.coerceIn(panelLeft.coerceAtMost(panelRightEdgeX), panelRightEdgeX.coerceAtLeast(panelLeft))
+        }
+        // Narrow / half-screen panel narrower than the menu: hug the panel's outer side so the
+        // menu stays attached to the active panel instead of drifting into the opposite half.
+        val distToRight = (viewportW - panel.right).coerceAtLeast(0f)
+        val distToLeft = panel.left.coerceAtLeast(0f)
+        return when {
+            distToRight + 24f < distToLeft -> panelRightEdgeX
+            distToLeft + 24f < distToRight -> panelLeft
+            activeSide == TriggerSide.RIGHT -> panelRightEdgeX
+            activeSide == TriggerSide.LEFT -> panelLeft
+            else -> ((panel.left + panel.right) * 0.5f - sheetW * 0.5f).roundToInt().coerceIn(minX, maxX)
+        }
+    }
+    return centeredOnAnchor
 }
 
 @Suppress("LongParameterList")
@@ -287,6 +354,7 @@ private fun selectAnchoredOffset(
     safeGap: Int,
     alignedX: Int,
     alignedY: Int,
+    nearAnchorY: Int,
     minX: Int,
     maxX: Int,
     minY: Int,
@@ -294,7 +362,8 @@ private fun selectAnchoredOffset(
     spaceBelow: Float,
     spaceAbove: Float,
     spaceRight: Float,
-    spaceLeft: Float
+    spaceLeft: Float,
+    panel: Rect?
 ): Triple<Int, Int, ActionSheetPlacementEdge> {
     if (spaceBelow >= sheetH) {
         return Triple(
@@ -306,12 +375,14 @@ private fun selectAnchoredOffset(
     if (spaceAbove >= sheetH) {
         val yAbove = (anchor.top - safeGap - sheetH).roundToInt().coerceIn(minY, maxY)
         val safeViewportH = (viewportH - safeMargin * 2).coerceAtLeast(1)
-        val minComfortableAboveTop = minY + (safeViewportH * 0.25f).roundToInt()
-        if (yAbove >= minComfortableAboveTop || anchorCy < viewportH * 0.45f) {
+        val staysInsidePanelTop = panel == null || yAbove >= (panel.top - safeMargin).roundToInt()
+        val nearBottomEdge = anchor.bottom >= viewportH * 0.82f
+        val minComfortableAboveTop = minY + (safeViewportH * if (nearBottomEdge) 0.32f else 0.42f).roundToInt()
+        if (staysInsidePanelTop && (yAbove >= minComfortableAboveTop || anchorCy < viewportH * 0.45f)) {
             return Triple(alignedX, yAbove, ActionSheetPlacementEdge.ABOVE)
         }
     }
-    if (spaceRight >= sheetW || spaceLeft >= sheetW) {
+    if (panel == null && (spaceRight >= sheetW || spaceLeft >= sheetW)) {
         val preferRight = spaceRight >= sheetW && (spaceRight >= spaceLeft || spaceLeft < sheetW)
         return if (preferRight) {
             Triple((anchor.right + safeGap).roundToInt().coerceIn(minX, maxX), alignedY, ActionSheetPlacementEdge.RIGHT_OF)
@@ -319,9 +390,9 @@ private fun selectAnchoredOffset(
             Triple((anchor.left - safeGap - sheetW).roundToInt().coerceIn(minX, maxX), alignedY, ActionSheetPlacementEdge.LEFT_OF)
         }
     }
-    // Keep tall menus centered around the long-pressed anchor (clamped to safe bounds) rather
-    // than slamming lower/mid-screen cards to minY at the top edge of the screen.
-    return Triple(alignedX, alignedY, ActionSheetPlacementEdge.NEAR_ANCHOR)
+    // Anchor directly at the long-pressed item's vertical band (clamped to safe bounds) so
+    // half-screen bottom panels and tall menus remain squarely inside the panel under the thumb.
+    return Triple(alignedX, nearAnchorY, ActionSheetPlacementEdge.NEAR_ANCHOR)
 }
 
 internal fun resolveActionSheetMaxHeightDp(availableHeight: androidx.compose.ui.unit.Dp): androidx.compose.ui.unit.Dp {
@@ -359,6 +430,15 @@ internal fun AppContextActionSheetHost(
     val latestAnchor by rememberUpdatedState(anchorBoundsInRoot)
     val palette = LocalPanelPalette.current
     val latestPalette by rememberUpdatedState(palette)
+    val activeSide = LocalPanelActiveSide.current
+    val latestActiveSide by rememberUpdatedState(activeSide)
+    val containerPresentation = LocalContainerPresentation.current
+    val latestPanelBoundsProvider = rememberUpdatedState {
+        containerPresentation?.settledPanelBoundsInRoot
+            ?: containerPresentation?.panelBounds?.let {
+                Rect(it.left.toFloat(), it.top.toFloat(), it.right.toFloat(), it.bottom.toFloat())
+            }
+    }
     PanelBackEffect(
         priority = OverlayBackRegistry.PRIORITY_PROPERTY_MODAL,
         ownerKeyPrefix = "panel.app_context_sheet",
@@ -370,7 +450,8 @@ internal fun AppContextActionSheetHost(
                 portal.upsert(portalKey, animated = true, tier = PortalLayerTier.FLOATING_OVERLAY, bringToFront = true) {
                     val tokens = currentPanelOverlayTokens(latestPalette)
                     AppContextActionSheetOverlay(
-                        latestModel, tokens.accent, tokens, latestAnchor, latestVisible, latestDismiss
+                        latestModel, tokens.accent, tokens, latestAnchor,
+                        latestPanelBoundsProvider.value(), latestActiveSide, latestVisible, latestDismiss
                     )
                 }
             } else if (portal.contains(portalKey)) {
@@ -389,7 +470,8 @@ internal fun AppContextActionSheetHost(
         ) {
             val tokens = currentPanelOverlayTokens(latestPalette)
             AppContextActionSheetOverlay(
-                latestModel, tokens.accent, tokens, latestAnchor, interactive = true, onDismiss = latestDismiss
+                latestModel, tokens.accent, tokens, latestAnchor,
+                latestPanelBoundsProvider.value(), latestActiveSide, interactive = true, onDismiss = latestDismiss
             )
         }
     }
@@ -398,7 +480,8 @@ internal fun AppContextActionSheetHost(
 @Composable
 private fun AppContextActionSheetOverlay(
     model: AppContextSheetModel, accent: Color, tokens: PanelOverlayTokens,
-    anchorBoundsInRoot: Rect?, interactive: Boolean, onDismiss: () -> Unit
+    anchorBoundsInRoot: Rect?, panelBoundsInRoot: Rect?, activeSide: TriggerSide,
+    interactive: Boolean, onDismiss: () -> Unit
 ) {
     val density = LocalDensity.current
     val animMs = LocalPanelPalette.current.themeConfig.resolvedModalMenuMs()
@@ -427,6 +510,7 @@ private fun AppContextActionSheetOverlay(
     val gapPx = with(density) { 8.dp.roundToPx() }
     val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
     val anchorInSafeArea = translateAnchorToSafeArea(anchorBoundsInRoot, hostBounds, fallbackTopInsetPx = statusBarTopPx)
+    val panelInSafeArea = translateAnchorToSafeArea(panelBoundsInRoot, hostBounds, fallbackTopInsetPx = statusBarTopPx)
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -476,7 +560,9 @@ private fun AppContextActionSheetOverlay(
                     sheetSize = IntSize(placeable.width, placeable.height),
                     viewportSize = IntSize(constraints.maxWidth, constraints.maxHeight),
                     marginPx = marginPx,
-                    gapPx = gapPx
+                    gapPx = gapPx,
+                    panelBoundsInSafeArea = panelInSafeArea,
+                    activeSide = activeSide
                 )
                 motionAnchor.pivotX = placement.pivotX
                 motionAnchor.pivotY = placement.pivotY

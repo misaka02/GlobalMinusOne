@@ -582,6 +582,9 @@ internal fun MinusOneOverlayContainer(
             val panelWindowRect = remember(geometry) {
                 Rect(geometry.x, geometry.y, geometry.x + geometry.width, geometry.y + geometry.height)
             }
+            SideEffect {
+                containerPresentation?.settledPanelBoundsInRoot = panelWindowRect
+            }
 
             Box(
                 modifier = Modifier

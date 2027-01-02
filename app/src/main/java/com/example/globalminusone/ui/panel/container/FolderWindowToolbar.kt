@@ -378,6 +378,21 @@ private fun FolderToolbarHeaderRow(
     onShowHint: (String) -> Unit
 ) {
     val ultra = densitySpec.ultraCompactHeader
+    val titleAnchorTracker = remember(item.id) { ActionSheetAnchorTracker() }
+    val menuAnchorTracker = remember(item.id) { ActionSheetAnchorTracker() }
+    var menuAnchorBounds by remember(item.id) { mutableStateOf<Rect?>(null) }
+    LaunchedEffect(menuExpanded) {
+        if (!menuExpanded) menuAnchorBounds = null
+    }
+    val toggleMenuFromAnchor: (ActionSheetAnchorTracker, ActionSheetAnchorTracker) -> Unit = { primary, fallback ->
+        if (!menuExpanded) {
+            menuAnchorBounds = primary.snapshotBoundsInRoot() ?: fallback.snapshotBoundsInRoot()
+            onMenu(true)
+        } else {
+            menuAnchorBounds = null
+            onMenu(false)
+        }
+    }
     Row(
         modifier = Modifier.fillMaxWidth().heightIn(min = if (ultra) 36.dp else 40.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -390,9 +405,9 @@ private fun FolderToolbarHeaderRow(
             totalCount = totalCount,
             ultra = ultra,
             toolbarTokens = toolbarTokens,
-            onToggleMenu = { onMenu(!menuExpanded) },
+            onToggleMenu = { toggleMenuFromAnchor(titleAnchorTracker, menuAnchorTracker) },
             onEnterEdit = onEdit,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.weight(1f).onGloballyPositioned(titleAnchorTracker::onPositioned)
         )
         if (headerSpec.showDoneChip) {
             FolderHeaderDoneChip(
@@ -405,17 +420,12 @@ private fun FolderToolbarHeaderRow(
         }
         if (headerSpec.showMenuButton) {
             FolderHeaderMenuSlot(
-                item = item,
-                editing = editing,
                 menuExpanded = menuExpanded,
                 iconBtnSize = iconBtnSize,
                 iconGlyphSize = iconGlyphSize,
                 toolbarTokens = toolbarTokens,
-                onMenu = onMenu,
-                onEdit = onEdit,
-                onOpenSection = onOpenSection,
-                onAdd = onAdd,
-                onClose = onClose,
+                menuAnchorTracker = menuAnchorTracker,
+                onToggleMenu = { toggleMenuFromAnchor(menuAnchorTracker, titleAnchorTracker) },
                 onShowHint = onShowHint
             )
         }
@@ -433,6 +443,25 @@ private fun FolderToolbarHeaderRow(
             )
         }
     }
+    AppContextActionSheetHost(
+        visible = menuExpanded,
+        model = buildFolderToolbarSheetModel(
+            item = item,
+            editing = editing,
+            hasAdd = onAdd != null,
+            onDismiss = { menuAnchorBounds = null; onMenu(false) },
+            onEdit = onEdit,
+            onAction = { key ->
+                when (key) {
+                    "add" -> onAdd?.invoke()
+                    "close" -> onClose()
+                    else -> onOpenSection(key)
+                }
+            }
+        ),
+        onDismiss = { menuAnchorBounds = null; onMenu(false) },
+        anchorBoundsInRoot = menuAnchorBounds
+    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -539,21 +568,14 @@ private fun FolderHeaderDoneChip(
 
 @Composable
 private fun FolderHeaderMenuSlot(
-    item: ComponentItem,
-    editing: Boolean,
     menuExpanded: Boolean,
     iconBtnSize: Dp,
     iconGlyphSize: Dp,
     toolbarTokens: PanelOverlayTokens,
-    onMenu: (Boolean) -> Unit,
-    onEdit: () -> Unit,
-    onOpenSection: (String) -> Unit,
-    onAdd: (() -> Unit)?,
-    onClose: () -> Unit,
+    menuAnchorTracker: ActionSheetAnchorTracker,
+    onToggleMenu: () -> Unit,
     onShowHint: (String) -> Unit
 ) {
-    val menuAnchorTracker = remember(item.id) { ActionSheetAnchorTracker() }
-    var menuAnchorBounds by remember(item.id) { mutableStateOf<Rect?>(null) }
     Box(Modifier.onGloballyPositioned(menuAnchorTracker::onPositioned)) {
         FolderCircleIconButton(
             icon = Icons.MoreVert,
@@ -564,29 +586,7 @@ private fun FolderHeaderMenuSlot(
             size = iconBtnSize,
             glyphSize = iconGlyphSize,
             onShowHint = onShowHint,
-            onClick = {
-                if (!menuExpanded) menuAnchorBounds = menuAnchorTracker.snapshotBoundsInRoot()
-                onMenu(!menuExpanded)
-            }
-        )
-        AppContextActionSheetHost(
-            visible = menuExpanded,
-            model = buildFolderToolbarSheetModel(
-                item = item,
-                editing = editing,
-                hasAdd = onAdd != null,
-                onDismiss = { onMenu(false) },
-                onEdit = onEdit,
-                onAction = { key ->
-                    when (key) {
-                        "add" -> onAdd?.invoke()
-                        "close" -> onClose()
-                        else -> onOpenSection(key)
-                    }
-                }
-            ),
-            onDismiss = { onMenu(false) },
-            anchorBoundsInRoot = menuAnchorBounds
+            onClick = onToggleMenu
         )
     }
 }

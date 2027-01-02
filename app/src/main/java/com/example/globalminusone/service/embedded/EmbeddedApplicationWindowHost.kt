@@ -46,17 +46,22 @@ internal class EmbeddedApplicationWindowHost(
     override val contentViewportStore = ApplicationContentViewportStore(
         AppPrefs.open(context, AppPrefs.EMBEDDED_APP_WINDOW)
     )
+    private val renderConfigLock = Any()
     private val renderConfigStore = EmbeddedWindowRenderConfigStore(
         AppPrefs.open(context, AppPrefs.EMBEDDED_APP_WINDOW)
     )
+    @Volatile
     private var renderConfig: EmbeddedWindowRenderConfig = renderConfigStore.load()
 
     override fun currentRenderConfig(): EmbeddedWindowRenderConfig = renderConfig
 
-    override fun updateRenderConfig(config: EmbeddedWindowRenderConfig) {
-        val next = renderConfigStore.save(config)
-        if (next == renderConfig) return
-        renderConfig = next
+    override fun updateRenderConfig(transform: (EmbeddedWindowRenderConfig) -> EmbeddedWindowRenderConfig) {
+        val next = synchronized(renderConfigLock) {
+            val candidate = transform(renderConfig).sanitized()
+            if (candidate == renderConfig) return
+            renderConfig = candidate
+            renderConfigStore.save(candidate)
+        }
         windows.values().forEach { it.applyRenderConfig(next) }
     }
     private val windows = EmbeddedWindowRegistry<ComponentName, EmbeddedApplicationWindow>()

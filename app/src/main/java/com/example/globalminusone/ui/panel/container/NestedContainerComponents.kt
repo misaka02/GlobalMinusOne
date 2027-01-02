@@ -130,6 +130,11 @@ internal fun NestedContainerContent(
         quickMenuAnchorBounds = childAnchorTrackers[childId]?.snapshotBoundsInRoot()
         quickMenuChildId = childId
     }
+    val closeChildQuickMenu: () -> Unit = {
+        quickMenuChildId = null
+        quickMenuSubView = ""
+        quickMenuAnchorBounds = null
+    }
     val liveSourcePageId = resolveSourcePageId(state.pages, pageIndex, container.id)
     val livePageIndex = resolveLiveEffectivePageIndex(state.pages, liveSourcePageId, pageIndex, container.id)
     val containerAccessible = isLiveContainerAccessible(hasLayoutActions = true, effectivePageIndex = livePageIndex)
@@ -149,10 +154,10 @@ internal fun NestedContainerContent(
             dropCellRef[0] = null
         }
         if (state.layoutLocked || !containerAccessible || staleMenu) {
-            quickMenuChildId = null
-            quickMenuSubView = ""
+            closeChildQuickMenu()
         } else if (quickMenuChildId == null) {
             quickMenuSubView = ""
+            quickMenuAnchorBounds = null
         }
     }
     if (!containerAccessible) return
@@ -484,13 +489,13 @@ internal fun NestedContainerContent(
                         onStationaryLongPress = when {
                             editing -> ({
                                 layoutActions.selectComponent(child.id)
-                                quickMenuChildId = child.id
+                                openChildQuickMenu(child.id)
                             })
                             canDirectDragChild -> ({
                                 if (appTarget) interaction.finishHoldMenu?.invoke()
                                 else {
                                     layoutActions.selectComponent(child.id)
-                                    quickMenuChildId = child.id
+                                    openChildQuickMenu(child.id)
                                 }
                             })
                             else -> null
@@ -562,7 +567,7 @@ internal fun NestedContainerContent(
             fun runChildDestructive(action: CardDestructiveAction) {
                 val req = CardDestructiveRequest(latestPageId, target.id, target.title.ifBlank { "卡片" }, action)
                 when (confirmCardDestructiveAction(layoutActions, req)) {
-                    ConfirmationWriteResult.APPLIED -> { quickMenuSubView = ""; quickMenuChildId = null }
+                    ConfirmationWriteResult.APPLIED -> closeChildQuickMenu()
                     ConfirmationWriteResult.TARGET_CHANGED -> Toast.makeText(context, "目标已变化或布局已锁定，请重新操作", Toast.LENGTH_SHORT).show()
                     ConfirmationWriteResult.WRITE_REJECTED -> Toast.makeText(context, "更改未应用，请重试", Toast.LENGTH_SHORT).show()
                 }
@@ -580,7 +585,7 @@ internal fun NestedContainerContent(
                             componentId = target.id
                         ) { it.copy(title = nextName) }
                         if (saved) {
-                            quickMenuSubView = ""; quickMenuChildId = null
+                            closeChildQuickMenu()
                         } else {
                             Toast.makeText(context, "重命名未保存，布局可能已锁定或目标已变化", Toast.LENGTH_SHORT).show()
                         }
@@ -591,7 +596,7 @@ internal fun NestedContainerContent(
                         )
                         Toast.makeText(context, if (saved) "已保存到所选位置" else "布局已锁定或目标已失效", Toast.LENGTH_SHORT).show()
                         if (saved) {
-                            quickMenuSubView = ""; quickMenuChildId = null
+                            closeChildQuickMenu()
                         }
                     },
                     onConfirmDelete = { runChildDestructive(CardDestructiveAction.DELETE) },
@@ -607,14 +612,14 @@ internal fun NestedContainerContent(
                 insideFolder = folderEditAction != null,
                 editing = editing,
                 canOpenFolder = menuChild?.type == ComponentType.FOLDER && folderReturn != null && !editing,
-                onDismiss = { quickMenuChildId = null; quickMenuSubView = "" },
+                onDismiss = closeChildQuickMenu,
                 onAction = { key ->
                     val target = menuChild ?: return@buildNestedChildSheetModel
                     when (key) {
-                        "open" -> { quickMenuChildId = null; folderReturn?.openNow(target.id) }
-                        "props" -> { quickMenuChildId = null; openProperties(target) }
+                        "open" -> { closeChildQuickMenu(); folderReturn?.openNow(target.id) }
+                        "props" -> { closeChildQuickMenu(); openProperties(target) }
                         "edit" -> {
-                            quickMenuChildId = null
+                            closeChildQuickMenu()
                             val nextEditing = !editing
                             val exited = when {
                                 folderEditAction == null -> {
@@ -646,7 +651,7 @@ internal fun NestedContainerContent(
                     }
                 }
             ),
-            onDismiss = { quickMenuChildId = null; quickMenuSubView = "" },
+            onDismiss = closeChildQuickMenu,
             anchorBoundsInRoot = quickMenuAnchorBounds ?: menuChild?.let { childAnchorTrackers[it.id]?.snapshotBoundsInRoot() }
         )
     }

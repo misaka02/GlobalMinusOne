@@ -87,9 +87,11 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
     private val statusInFlight = AtomicBoolean(false)
 
     private var renderConfig = EmbeddedWindowRenderConfig()
-    private var activeSurfaceMode = EmbeddedRenderSurfaceMode.TEXTURE_VIEW
+    private var activeSurfaceMode = EmbeddedWindowRenderConfig.DEFAULT_SURFACE_MODE
     private var textureChild: TextureView? = null
     private var surfaceChild: SurfaceView? = null
+    private var lastFixedSurfaceWidth = 0
+    private var lastFixedSurfaceHeight = 0
     private val textureTracker = EmbeddedSurfaceTextureTracker<SurfaceTexture>()
     private val surfaceTracker = EmbeddedSurfaceTextureTracker<Surface>()
     private var currentOwnedOutputSurface: Surface? = null
@@ -226,6 +228,7 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
     private fun syncRenderSurfaceHost() {
         if (released) return
         val desired = desiredSurfaceMode()
+        val hadChild = textureChild != null || surfaceChild != null
         val hasChild = when (desired) {
             EmbeddedRenderSurfaceMode.SURFACE_VIEW -> surfaceChild != null
             EmbeddedRenderSurfaceMode.TEXTURE_VIEW -> textureChild != null
@@ -233,6 +236,11 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
         if (desired == activeSurfaceMode && hasChild) return
         if (opened) {
             loseOutput()
+        } else if (hadChild) {
+            // Invalidate any in-flight openIfReady() outputRevision so switching engines while
+            // opening == true cannot falsely confirm the destroyed pre-switch surface on callback.
+            presentation.outputLost()
+            attachingRevision = -1
         }
         teardownRenderChildren()
         activeSurfaceMode = desired
@@ -254,7 +262,17 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
             removeView(child)
         }
         surfaceChild = null
+        lastFixedSurfaceWidth = 0
+        lastFixedSurfaceHeight = 0
         releaseOwnedOutputSurface()
+    }
+
+    private fun applySurfaceHolderFixedSize(child: SurfaceView, w: Int, h: Int) {
+        if (w < 1 || h < 1) return
+        if (lastFixedSurfaceWidth == w && lastFixedSurfaceHeight == h) return
+        lastFixedSurfaceWidth = w
+        lastFixedSurfaceHeight = h
+        runCatchingCancellable { child.holder.setFixedSize(w, h) }
     }
 
     private fun mountActiveRenderChild(mode: EmbeddedRenderSurfaceMode) {
@@ -307,7 +325,7 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
             }
             EmbeddedRenderSurfaceMode.SURFACE_VIEW -> {
                 val child = surfaceChild ?: return null
-                runCatchingCancellable { child.holder.setFixedSize(w, h) }
+                applySurfaceHolderFixedSize(child, w, h)
                 // SurfaceView owns its holder.surface; never put it in currentOwnedOutputSurface or release it.
                 val live = surfaceTracker.acquire(child.holder.surface)?.takeIf { it.isValid } ?: return null
                 val previousOwned = currentOwnedOutputSurface
@@ -488,11 +506,15 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
     }
 
     private fun updatePresentationPlacement() {
+        if (released) return
         val shown = modeActive && !presentation.suspended
         alpha = if (shown) 1f else 0f
         translationX = 0f
         textureChild?.alpha = if (shown) 1f else 0f
-        surfaceChild?.visibility = if (shown) VISIBLE else GONE
+        surfaceChild?.let { child ->
+            val targetVisibility = if (shown) VISIBLE else GONE
+            if (child.visibility != targetVisibility) child.visibility = targetVisibility
+        }
         importantForAccessibility = if (shown) IMPORTANT_FOR_ACCESSIBILITY_AUTO else IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
     }
 
@@ -649,8 +671,8 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
                 }
             }
             EmbeddedRenderSurfaceMode.SURFACE_VIEW -> {
-                surfaceChild?.holder?.let { holder ->
-                    runCatchingCancellable { holder.setFixedSize(viewport.width, viewport.height) }
+                surfaceChild?.let { child ->
+                    applySurfaceHolderFixedSize(child, viewport.width, viewport.height)
                 }
             }
         }
@@ -1007,7 +1029,9 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
                     ?.setDefaultBufferSize(viewport.width, viewport.height)
             }
             EmbeddedRenderSurfaceMode.SURFACE_VIEW -> {
-                surfaceChild?.holder?.setFixedSize(viewport.width, viewport.height)
+                surfaceChild?.let { child ->
+                    applySurfaceHolderFixedSize(child, viewport.width, viewport.height)
+                }
             }
         }
     }
@@ -1084,7 +1108,7 @@ class ChromeSurfaceView @JvmOverloads constructor(context: Context, attrs: Attri
                 if (needsSurfaceChildLayoutUpdate(child.layoutParams as? LayoutParams, targetW, targetH)) {
                     child.layoutParams = LayoutParams(targetW, targetH, Gravity.CENTER)
                 }
-                runCatchingCancellable { child.holder.setFixedSize(displayWidth, displayHeight) }
+                applySurfaceHolderFixedSize(child, displayWidth, displayHeight)
             }
         }
     }

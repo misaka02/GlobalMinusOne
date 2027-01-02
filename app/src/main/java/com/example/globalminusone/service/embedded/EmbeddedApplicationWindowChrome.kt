@@ -24,6 +24,9 @@ import android.widget.ScrollView
 import android.widget.TextView
 import com.example.globalminusone.browser.EmbeddedRenderSurfaceMode
 import com.example.globalminusone.browser.EmbeddedWindowRenderConfig
+import com.example.globalminusone.core.async.runCatchingCancellable
+import com.example.globalminusone.data.diagnostics.AppRuntimeLogStore
+import com.example.globalminusone.data.diagnostics.RuntimeLogCategory
 import com.example.globalminusone.data.style.LightOverlayChromeTokens
 import com.example.globalminusone.data.style.OverlayChromeTokens
 import com.example.globalminusone.data.style.ResolvedPanelStyle
@@ -296,10 +299,28 @@ private fun drawAppIconInside(
     }
 }
 
+internal fun resolveFloatingMenuMaxHeightPx(
+    displayHeightPx: Int,
+    maxAvailableHeightPx: Int,
+    density: Float
+): Int {
+    val safeDensity = density.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val marginPx = (16 * safeDensity).roundToInt()
+    val safeDisplay = displayHeightPx.coerceAtLeast(1)
+    val displayCap = (safeDisplay * 0.78f).roundToInt().coerceAtLeast(1)
+    val availableCap = if (maxAvailableHeightPx > 0) {
+        (maxAvailableHeightPx - marginPx).coerceAtLeast(1)
+    } else {
+        displayCap
+    }
+    return minOf(displayCap, availableCap).coerceAtLeast(1)
+}
+
 internal fun showFloatingWindowActionMenu(
     themed: Context, anchor: View, density: Float, panelStyle: ResolvedPanelStyle?,
     state: FloatingMenuState, handler: FloatingMenuHandler
-): PopupWindow {
+): PopupWindow? {
+    if (!anchor.isAttachedToWindow || anchor.windowToken == null) return null
     val (tokens, accentArgb) = resolveEmbeddedOverlayTokens(panelStyle)
     val card = buildMenuCardContainer(themed, density, tokens)
     val holder = arrayOfNulls<PopupWindow>(1)
@@ -354,16 +375,45 @@ internal fun showFloatingWindowActionMenu(
     ))
 
     val popupWidth = (240 * density).roundToInt()
+    val xOff = -(popupWidth - anchor.width).coerceAtLeast(0)
+    val yOff = (4 * density).roundToInt()
+    card.measure(
+        View.MeasureSpec.makeMeasureSpec(popupWidth, View.MeasureSpec.EXACTLY),
+        View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+    )
+    val measuredHeight = card.measuredHeight
     val scrollHost = ScrollView(themed).apply {
-        isVerticalScrollBarEnabled = false
         overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
         addView(card, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT))
     }
-    return PopupWindow(scrollHost, popupWidth, LinearLayout.LayoutParams.WRAP_CONTENT, true).apply {
-        holder[0] = this; setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        isOutsideTouchable = true; elevation = 12f * density
-        showAsDropDown(anchor, -(popupWidth - anchor.width).coerceAtLeast(0), (4 * density).roundToInt())
+    val popup = PopupWindow(scrollHost, popupWidth, LinearLayout.LayoutParams.WRAP_CONTENT, true).apply {
+        holder[0] = this
+        setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        isOutsideTouchable = true
+        elevation = 12f * density
     }
+    val maxAvail = runCatchingCancellable { popup.getMaxAvailableHeight(anchor, yOff) }.getOrDefault(0)
+    val maxHeightPx = resolveFloatingMenuMaxHeightPx(
+        displayHeightPx = themed.resources.displayMetrics.heightPixels,
+        maxAvailableHeightPx = maxAvail,
+        density = density
+    )
+    val overflows = measuredHeight > maxHeightPx
+    scrollHost.isVerticalScrollBarEnabled = overflows
+    scrollHost.isScrollbarFadingEnabled = !overflows
+    if (overflows) {
+        popup.height = maxHeightPx
+    }
+    return runCatchingCancellable {
+        popup.showAsDropDown(anchor, xOff, yOff)
+        popup
+    }.onFailure { err ->
+        AppRuntimeLogStore.warn(
+            RuntimeLogCategory.EMBEDDED,
+            "EMBEDDED_MENU_SHOW_FAIL",
+            "${err.javaClass.simpleName}: ${err.message.orEmpty().take(120)}"
+        )
+    }.getOrNull()
 }
 
 private fun appendRenderControlSections(
@@ -376,20 +426,21 @@ private fun appendRenderControlSections(
     dispatch: (Int, Float) -> Unit
 ) {
     val cfg = state.renderConfig.sanitized()
-    val zoomCompatActive = state.currentZoom > 1.001f && cfg.surfaceMode == EmbeddedRenderSurfaceMode.SURFACE_VIEW
+    val autoCompatActive = cfg.surfaceMode == EmbeddedRenderSurfaceMode.SURFACE_VIEW &&
+        cfg.effectiveSurfaceMode(state.currentZoom) == EmbeddedRenderSurfaceMode.TEXTURE_VIEW
     card.addView(buildMenuSectionCaption(
         themed, density,
-        if (zoomCompatActive) "渲染引擎（缩放时自动兼容）" else "渲染引擎 · 试验",
+        if (autoCompatActive) "渲染引擎（缩放/半透明时自动兼容）" else "渲染引擎",
         tokens
     ))
     card.addView(buildChipRow(
-        themed, density, 0, 4, arrayOf("零拷贝", "兼容"),
+        themed, density, 0, 4, arrayOf("兼容（推荐）", "零拷贝（试验）"),
         booleanArrayOf(
-            cfg.surfaceMode == EmbeddedRenderSurfaceMode.SURFACE_VIEW,
-            cfg.surfaceMode == EmbeddedRenderSurfaceMode.TEXTURE_VIEW
+            cfg.surfaceMode == EmbeddedRenderSurfaceMode.TEXTURE_VIEW,
+            cfg.surfaceMode == EmbeddedRenderSurfaceMode.SURFACE_VIEW
         ),
         intArrayOf(MENU_ACTION_SELECT_RENDER_MODE, MENU_ACTION_SELECT_RENDER_MODE),
-        floatArrayOf(0f, 1f), tokens, accentArgb, dispatch
+        floatArrayOf(1f, 0f), tokens, accentArgb, dispatch
     ))
     card.addView(buildMenuSectionCaption(themed, density, "虚拟屏分辨率", tokens))
     val scalePresets = EmbeddedWindowRenderConfig.RENDER_SCALE_PRESETS

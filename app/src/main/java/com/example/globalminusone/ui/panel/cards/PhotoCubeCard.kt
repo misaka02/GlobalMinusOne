@@ -104,13 +104,16 @@ fun PhotoCubeCard(
             index = nextPhotoCubeIndex(index, uris.size)
         }
     }
-    var menuOpen by remember { mutableStateOf(false) }
+    var menuOpen by remember(item.id) { mutableStateOf(false) }
     val cardAnchorTracker = remember(item.id) { ActionSheetAnchorTracker() }
     val menuButtonTracker = remember(item.id) { ActionSheetAnchorTracker() }
     var menuAnchorBounds by remember(item.id) { mutableStateOf<Rect?>(null) }
     val panelOpen = LocalPanelOpen.current
     LaunchedEffect(panelOpen, effectiveEditMode) {
-        if (!panelOpen || effectiveEditMode) menuOpen = false
+        if (!panelOpen || effectiveEditMode) {
+            menuOpen = false
+            menuAnchorBounds = null
+        }
     }
     AppContextActionSheetHost(
         visible = menuOpen && !effectiveEditMode,
@@ -141,7 +144,7 @@ fun PhotoCubeCard(
                 )
             )
         ),
-        onDismiss = { menuOpen = false },
+        onDismiss = { menuOpen = false; menuAnchorBounds = null },
         anchorBoundsInRoot = menuAnchorBounds
     )
     Box(Modifier.fillMaxSize().onGloballyPositioned(cardAnchorTracker::onPositioned)) {

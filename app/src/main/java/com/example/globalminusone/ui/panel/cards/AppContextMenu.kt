@@ -124,8 +124,8 @@ internal fun AppContextMenuTarget(
     }
     val panelOpen = LocalPanelOpen.current
     LaunchedEffect(panelOpen, expanded) {
-        if (!panelOpen) { expanded = false; subView = ""; dialog = "" }
-        else if (!expanded) subView = ""
+        if (!panelOpen) { expanded = false; subView = ""; dialog = ""; anchorBounds = null }
+        else if (!expanded) { subView = ""; anchorBounds = null }
     }
     DisposableEffect(folderInteraction, packageName, label) {
         val finish: () -> Unit = openContextMenu
@@ -384,7 +384,7 @@ internal fun AppContextMenuTarget(
         AppContextActionSheetHost(
             visible = expanded && effectiveEnabled && panelOpen,
             model = sheetModel,
-            onDismiss = { expanded = false; subView = "" },
+            onDismiss = { expanded = false; subView = ""; anchorBounds = null },
             anchorBoundsInRoot = anchorBounds
         )
     }

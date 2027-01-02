@@ -3,11 +3,83 @@ package com.example.globalminusone.service.embedded
 import android.content.SharedPreferences
 import com.example.globalminusone.browser.EmbeddedContentViewport
 import com.example.globalminusone.core.async.runCatchingCancellable
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 internal enum class ApplicationWindowMode { WINDOW, ICON, LEFT_EDGE, RIGHT_EDGE, CLOSED }
 internal data class ApplicationWindowRect(val x: Int, val y: Int, val width: Int, val height: Int)
+
+/**
+ * Snapshot of WindowManager layout fields used to deduplicate redundant `updateViewLayout` IPCs
+ * on window open, focus changes, and repeated host-input callbacks.
+ */
+internal data class WindowLayoutSnapshot(
+    val x: Int,
+    val y: Int,
+    val width: Int,
+    val height: Int,
+    val flags: Int,
+    val alpha: Float
+) {
+    fun matches(other: WindowLayoutSnapshot?): Boolean =
+        other != null &&
+            x == other.x &&
+            y == other.y &&
+            width == other.width &&
+            height == other.height &&
+            flags == other.flags &&
+            abs(alpha - other.alpha) < 0.001f
+}
+
+/**
+ * Token-guarded active drag/resize session owned by [EmbeddedApplicationWindow] so configuration
+ * changes (`reconfigure()`), window hiding, or disposal can deterministically invalidate any
+ * in-flight touch gesture instead of letting stale pre-rotation closures commit corrupt bounds.
+ */
+internal class EmbeddedWindowDragSession {
+    private var generation = 0L
+    private var activeToken = 0L
+    private var originX = 0f
+    private var originY = 0f
+    private var startRect: ApplicationWindowRect? = null
+    var resizeMode: Int = 0
+        private set
+
+    val isActive: Boolean get() = activeToken != 0L && startRect != null
+
+    fun begin(originX: Float, originY: Float, startRect: ApplicationWindowRect, resizeMode: Int): Long {
+        val token = ++generation
+        activeToken = token
+        this.originX = originX
+        this.originY = originY
+        this.startRect = startRect
+        this.resizeMode = resizeMode
+        return token
+    }
+
+    fun deltaFor(token: Long, rawX: Float, rawY: Float): Triple<ApplicationWindowRect, Int, Int>? {
+        if (token == 0L || token != activeToken) return null
+        val start = startRect ?: return null
+        return Triple(start, (rawX - originX).roundToInt(), (rawY - originY).roundToInt())
+    }
+
+    fun finish(token: Long): ApplicationWindowRect? {
+        if (token == 0L || token != activeToken) return null
+        val start = startRect
+        activeToken = 0L
+        startRect = null
+        return start
+    }
+
+    fun abort(): Boolean {
+        val wasActive = isActive
+        generation++
+        activeToken = 0L
+        startRect = null
+        return wasActive
+    }
+}
 
 internal data class SavedApplicationWindowState(
     val xFraction: Float,
@@ -56,6 +128,7 @@ internal data class SavedApplicationWindowState(
  * per package with a global last-used fallback so reopening any `小窗` remembers its previous bounds.
  */
 internal class ApplicationWindowGeometryStore(private val prefs: SharedPreferences?) {
+    private val cacheLock = Any()
     private val memoryCache = mutableMapOf<String, SavedApplicationWindowState>()
 
     fun load(packageName: String): SavedApplicationWindowState? {
@@ -65,18 +138,24 @@ internal class ApplicationWindowGeometryStore(private val prefs: SharedPreferenc
 
     fun save(packageName: String, state: SavedApplicationWindowState) {
         val pkgKey = packageKey(packageName)
-        memoryCache[pkgKey] = state
-        memoryCache[KEY_GLOBAL_LAST] = state
-        prefs?.edit()
-            ?.putString(pkgKey, encode(state))
-            ?.putString(KEY_GLOBAL_LAST, encode(state))
-            ?.apply()
+        synchronized(cacheLock) {
+            memoryCache[pkgKey] = state
+            memoryCache[KEY_GLOBAL_LAST] = state
+        }
+        runCatchingCancellable {
+            prefs?.edit()
+                ?.putString(pkgKey, encode(state))
+                ?.putString(KEY_GLOBAL_LAST, encode(state))
+                ?.apply()
+        }
     }
 
     private fun readKey(key: String): SavedApplicationWindowState? {
-        memoryCache[key]?.let { return it }
-        val raw = prefs?.getString(key, null) ?: return null
-        return decode(raw)?.also { memoryCache[key] = it }
+        synchronized(cacheLock) { memoryCache[key] }?.let { return it }
+        val raw = runCatchingCancellable { prefs?.getString(key, null) }.getOrNull() ?: return null
+        return decode(raw)?.also { parsed ->
+            synchronized(cacheLock) { memoryCache[key] = parsed }
+        }
     }
 
     private fun packageKey(packageName: String): String = "pkg_${packageName.trim()}"

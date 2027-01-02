@@ -24,29 +24,40 @@ internal class EmbeddedTouchCoalescer<E : Any, K : Any>(
     private class Entry<E : Any, K : Any>(
         val event: E,
         val streamKey: K,
-        val isMove: Boolean
+        val isMove: Boolean,
+        val isTerminal: Boolean
     )
 
     private val lock = Any()
     private val queue = ArrayDeque<Entry<E, K>>()
     private var draining = false
 
-    fun enqueue(event: E, streamKey: K, isMove: Boolean, isCancel: Boolean) {
+    fun enqueue(event: E, streamKey: K, isMove: Boolean, isCancel: Boolean, isTerminal: Boolean = isCancel) {
         val evicted = ArrayList<E>(2)
         val shouldSchedule: Boolean
         synchronized(lock) {
             evictSupersededMovesLocked(streamKey, isMove, isCancel, evicted)
-            if (!isMove && queue.size >= MAX_PENDING_DISCRETE) {
+            if (!isMove && !ensureDiscreteCapacityLocked(isTerminal, evicted)) {
                 evicted.add(event)
                 shouldSchedule = false
             } else {
-                queue.addLast(Entry(event, streamKey, isMove))
+                queue.addLast(Entry(event, streamKey, isMove, isTerminal))
                 shouldSchedule = !draining
                 if (shouldSchedule) draining = true
             }
         }
         evicted.forEach(recycle)
         if (shouldSchedule) dispatchScheduledDrain()
+    }
+
+    private fun ensureDiscreteCapacityLocked(isTerminal: Boolean, evicted: MutableList<E>): Boolean {
+        if (queue.size < MAX_PENDING_DISCRETE) return true
+        if (!isTerminal) return false
+        val dropIndex = queue.indexOfFirst { !it.isTerminal }
+        if (dropIndex >= 0) {
+            evicted.add(queue.removeAt(dropIndex).event)
+        }
+        return true
     }
 
     private fun evictSupersededMovesLocked(
@@ -101,18 +112,28 @@ internal class EmbeddedTouchCoalescer<E : Any, K : Any>(
     }
 
     private fun drainLoop() {
-        while (true) {
-            val next = synchronized(lock) {
-                if (queue.isEmpty()) {
-                    draining = false
-                    return
+        var finishedNormally = false
+        try {
+            while (true) {
+                val next = synchronized(lock) {
+                    if (queue.isEmpty()) {
+                        draining = false
+                        finishedNormally = true
+                        return
+                    }
+                    queue.removeFirst()
                 }
-                queue.removeFirst()
+                try {
+                    dispatch(next.event)
+                } finally {
+                    recycle(next.event)
+                }
             }
-            try {
-                dispatch(next.event)
-            } finally {
-                recycle(next.event)
+        } finally {
+            if (!finishedNormally) {
+                synchronized(lock) {
+                    draining = false
+                }
             }
         }
     }
@@ -440,7 +461,8 @@ internal class EmbeddedSurfaceTouchDispatcher(
                 event = QueuedRemoteTouch(remote, token, revision, copy),
                 streamKey = TouchStreamKey(token, revision),
                 isMove = action == MotionEvent.ACTION_MOVE,
-                isCancel = action == MotionEvent.ACTION_CANCEL
+                isCancel = action == MotionEvent.ACTION_CANCEL,
+                isTerminal = action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL
             )
         } catch (error: RuntimeException) {
             operationFailed(token, error)

@@ -1,8 +1,13 @@
 package com.example.globalminusone.browser
 
+import android.content.SharedPreferences
 import android.view.MotionEvent
+import com.example.globalminusone.service.embedded.ApplicationWindowGeometryStore
 import com.example.globalminusone.service.embedded.ApplicationWindowPlacement
 import com.example.globalminusone.service.embedded.ApplicationWindowRect
+import com.example.globalminusone.service.embedded.EmbeddedWindowDragSession
+import com.example.globalminusone.service.embedded.WindowLayoutSnapshot
+import com.example.globalminusone.service.embedded.resolveFloatingMenuMaxHeightPx
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -70,32 +75,58 @@ class Step96SmallWindowUpgradeTest {
     }
 
     @Test
-    fun renderConfig_sanitizesCorruptValuesAndFallsBackToTextureViewWhenZoomed() {
+    fun renderConfig_defaultsToFlickerFreeTextureViewSanitizesCorruptValuesAndFallsBackOnZoomOrAlpha() {
         val defaultCfg = EmbeddedWindowRenderConfig.decode(null)
-        assertEquals(EmbeddedRenderSurfaceMode.SURFACE_VIEW, defaultCfg.surfaceMode)
+        assertEquals(EmbeddedRenderSurfaceMode.TEXTURE_VIEW, defaultCfg.surfaceMode)
         assertEquals(EmbeddedWindowRenderConfig.DEFAULT_RENDER_SCALE, defaultCfg.renderScale, 0.001f)
         assertEquals(1.0f, defaultCfg.windowAlpha, 0.001f)
 
-        // Zoomed > 100% automatically uses TextureView for matrix transform compatibility.
-        assertEquals(EmbeddedRenderSurfaceMode.SURFACE_VIEW, defaultCfg.effectiveSurfaceMode(1.0f))
-        assertEquals(EmbeddedRenderSurfaceMode.TEXTURE_VIEW, defaultCfg.effectiveSurfaceMode(1.25f))
-        assertEquals(EmbeddedRenderSurfaceMode.TEXTURE_VIEW, defaultCfg.effectiveSurfaceMode(2.0f))
-        assertEquals(EmbeddedRenderSurfaceMode.SURFACE_VIEW, defaultCfg.effectiveSurfaceMode(Float.NaN))
+        // Opt-in SurfaceView uses SurfaceView ONLY when opaque (alpha == 1f) and unzoomed (<= 1.001f);
+        // transparently falls back to TextureView whenever zoomed > 100% or translucent (alpha < 100%).
+        val surfaceOptIn = EmbeddedWindowRenderConfig(EmbeddedRenderSurfaceMode.SURFACE_VIEW, 0.75f, 1.0f)
+        assertEquals(EmbeddedRenderSurfaceMode.SURFACE_VIEW, surfaceOptIn.effectiveSurfaceMode(1.0f))
+        assertEquals(EmbeddedRenderSurfaceMode.TEXTURE_VIEW, surfaceOptIn.effectiveSurfaceMode(1.25f))
+        assertEquals(EmbeddedRenderSurfaceMode.TEXTURE_VIEW, surfaceOptIn.effectiveSurfaceMode(2.0f))
+        assertEquals(EmbeddedRenderSurfaceMode.SURFACE_VIEW, surfaceOptIn.effectiveSurfaceMode(Float.NaN))
+        assertEquals(
+            EmbeddedRenderSurfaceMode.TEXTURE_VIEW,
+            surfaceOptIn.copy(windowAlpha = 0.85f).effectiveSurfaceMode(1.0f)
+        )
+        assertEquals(
+            EmbeddedRenderSurfaceMode.TEXTURE_VIEW,
+            surfaceOptIn.copy(windowAlpha = 0.55f).effectiveSurfaceMode(1.0f)
+        )
 
-        // Round-trip encode/decode
-        val custom = EmbeddedWindowRenderConfig(EmbeddedRenderSurfaceMode.TEXTURE_VIEW, 0.60f, 0.70f)
+        // Round-trip encode/decode (including case-insensitive engine decode)
+        val custom = EmbeddedWindowRenderConfig(EmbeddedRenderSurfaceMode.SURFACE_VIEW, 0.60f, 0.70f)
         val decoded = EmbeddedWindowRenderConfig.decode(EmbeddedWindowRenderConfig.encode(custom))
         assertEquals(custom, decoded)
+        assertEquals(
+            EmbeddedRenderSurfaceMode.SURFACE_VIEW,
+            EmbeddedWindowRenderConfig.decode("surface_view,0.75,1.0").surfaceMode
+        )
 
-        // Corrupt / out-of-range persisted payload falls back safely
+        // Corrupt / out-of-range persisted payload falls back safely to TEXTURE_VIEW default
         val dirty = EmbeddedWindowRenderConfig.decode("UNKNOWN_ENGINE,NaN,99.5")
-        assertEquals(EmbeddedRenderSurfaceMode.SURFACE_VIEW, dirty.surfaceMode)
+        assertEquals(EmbeddedRenderSurfaceMode.TEXTURE_VIEW, dirty.surfaceMode)
         assertEquals(EmbeddedWindowRenderConfig.DEFAULT_RENDER_SCALE, dirty.renderScale, 0.001f)
         assertEquals(1.0f, dirty.windowAlpha, 0.001f)
 
         val clamped = EmbeddedWindowRenderConfig(EmbeddedRenderSurfaceMode.SURFACE_VIEW, 0.10f, 0.05f).sanitized()
         assertEquals(EmbeddedWindowRenderConfig.MIN_RENDER_SCALE, clamped.renderScale, 0.001f)
         assertEquals(EmbeddedWindowRenderConfig.MIN_WINDOW_ALPHA, clamped.windowAlpha, 0.001f)
+
+        // Store migration: v3.0.3 v1 payload with implicit SURFACE_VIEW preserves scale/alpha while
+        // resetting surfaceMode to flicker-free TEXTURE_VIEW; explicit v2 opt-in persists afterwards.
+        val prefs = InMemorySharedPrefs(mutableMapOf("embedded_render_config_v1" to "SURFACE_VIEW,0.6,0.85"))
+        val store1 = EmbeddedWindowRenderConfigStore(prefs)
+        val migrated = store1.load()
+        assertEquals(EmbeddedRenderSurfaceMode.TEXTURE_VIEW, migrated.surfaceMode)
+        assertEquals(0.60f, migrated.renderScale, 0.001f)
+        assertEquals(0.85f, migrated.windowAlpha, 0.001f)
+        store1.save(migrated.copy(surfaceMode = EmbeddedRenderSurfaceMode.SURFACE_VIEW, windowAlpha = 1.0f))
+        val reloaded = EmbeddedWindowRenderConfigStore(prefs).load()
+        assertEquals(EmbeddedRenderSurfaceMode.SURFACE_VIEW, reloaded.surfaceMode)
     }
 
     @Test
@@ -243,5 +274,130 @@ class Step96SmallWindowUpgradeTest {
         assertFalse("Wrong instance must not remove live slot", registry.remove("pkg.3", Any()))
         assertTrue(registry.remove("pkg.3", created[2]))
         assertNotNull(registry.add("pkg.7") { Any() })
+    }
+
+    @Test
+    fun openingEngineHotSwitch_invalidatesInFlightOpenRevisionSoOutputRebindsInsteadOfBlackScreen() {
+        val presentation = EmbeddedPresentationState()
+        // openIfReady() captures outputRevision before async remote.open() completes.
+        val openOutputRevision = presentation.revision
+        assertFalse(presentation.attached)
+
+        // User switches render engine (or opacity triggers compat fallback) while opening == true:
+        // syncRenderSurfaceHost() calls presentation.outputLost() before tearing down old surface.
+        presentation.outputLost()
+
+        // Async remote.open() now returns on UI thread with new surface already ready:
+        // confirmAttached(openOutputRevision) MUST return false so openIfReady() calls detach+rebind!
+        assertFalse(presentation.confirmAttached(openOutputRevision))
+        assertFalse(presentation.attached)
+
+        // Subsequent attachOutputIfReady() uses the fresh revision and succeeds.
+        val rebindRevision = presentation.revision
+        assertTrue(presentation.confirmAttached(rebindRevision))
+        assertTrue(presentation.attached)
+    }
+
+    @Test
+    fun dragSessionAbortOnReconfigure_windowLayoutDeduplication_menuHeightCap_andTouchQueueHardening() {
+        // 1. P1-5: Rotating screen during drag/resize aborts active drag session so stale pre-rotation
+        //    ACTION_MOVE / ACTION_UP events cannot jump back or overwrite geometry.
+        val drag = EmbeddedWindowDragSession()
+        val preRotationRect = ApplicationWindowRect(120, 200, 600, 1000)
+        val token = drag.begin(originX = 100f, originY = 200f, startRect = preRotationRect, resizeMode = 2)
+        assertTrue(drag.isActive)
+        val moveBeforeRotate = drag.deltaFor(token, 140f, 260f)
+        assertNotNull(moveBeforeRotate)
+        assertEquals(40, moveBeforeRotate!!.second)
+        assertEquals(60, moveBeforeRotate.third)
+
+        // reconfigure() aborts in-flight drag.
+        assertTrue(drag.abort())
+        assertFalse(drag.isActive)
+        assertNull("Stale MOVE after rotation must be ignored", drag.deltaFor(token, 300f, 400f))
+        assertNull("Stale UP after rotation must not commit", drag.finish(token))
+
+        // 2. Open/focus layout snapshot deduplication avoids redundant WM updateViewLayout IPCs.
+        val initial = WindowLayoutSnapshot(100, 200, 600, 1000, flags = 0x28, alpha = 0.85f)
+        assertTrue(initial.matches(WindowLayoutSnapshot(100, 200, 600, 1000, flags = 0x28, alpha = 0.8502f)))
+        assertFalse(initial.matches(initial.copy(alpha = 0.70f)))
+        assertFalse(initial.matches(initial.copy(flags = 0x20028)))
+        assertFalse(initial.matches(initial.copy(x = 120)))
+        assertFalse(initial.matches(null))
+
+        // 3. P1-6: PopupWindow max height stays strictly within short landscape available space.
+        val landscapeCap = resolveFloatingMenuMaxHeightPx(displayHeightPx = 900, maxAvailableHeightPx = 460, density = 3f)
+        assertTrue("Short landscape cap=$landscapeCap must leave room below anchor", landscapeCap in 360..420)
+        val portraitCap = resolveFloatingMenuMaxHeightPx(displayHeightPx = 2400, maxAvailableHeightPx = 2000, density = 3f)
+        assertTrue("Portrait cap=$portraitCap should fit comfortably", portraitCap in 1500..1900)
+
+        // 4. Touch coalescer never drops terminal UP/CANCEL when queue is full, and resets draining on Error.
+        val scheduled = ArrayDeque<Runnable>()
+        val dispatched = mutableListOf<String>()
+        val recycled = mutableListOf<String>()
+        var failWithError = false
+        val coalescer = EmbeddedTouchCoalescer<String, Long>(
+            schedule = { scheduled.addLast(it) },
+            dispatch = { ev ->
+                if (failWithError) {
+                    failWithError = false
+                    throw AssertionError("simulated fatal dispatch error")
+                }
+                dispatched.add(ev)
+            },
+            recycle = { recycled.add(it) }
+        )
+        for (i in 1..128) coalescer.enqueue("DISCRETE_$i", 1L, isMove = false, isCancel = false, isTerminal = false)
+        coalescer.enqueue("TERMINAL_UP", 1L, isMove = false, isCancel = false, isTerminal = true)
+        while (scheduled.isNotEmpty()) scheduled.removeFirst().run()
+        assertEquals("Terminal UP must always be delivered at queue cap", "TERMINAL_UP", dispatched.last())
+        assertEquals(129, recycled.size)
+
+        dispatched.clear()
+        failWithError = true
+        coalescer.enqueue("BOOM", 2L, isMove = false, isCancel = false)
+        var caughtError = false
+        try {
+            while (scheduled.isNotEmpty()) scheduled.removeFirst().run()
+        } catch (_: AssertionError) {
+            caughtError = true
+        }
+        assertTrue(caughtError)
+        // After Error in drainLoop, coalescer must NOT remain wedged in draining=true.
+        coalescer.enqueue("AFTER_ERROR", 2L, isMove = false, isCancel = false)
+        while (scheduled.isNotEmpty()) scheduled.removeFirst().run()
+        assertEquals(listOf("AFTER_ERROR"), dispatched)
+
+        // 5. GeometryStore safely survives corrupt non-String preference types without ClassCastException.
+        val corruptPrefs = InMemorySharedPrefs(mutableMapOf("pkg_com.demo.app" to 12345))
+        assertNull(ApplicationWindowGeometryStore(corruptPrefs).load("com.demo.app"))
+    }
+
+    private class InMemorySharedPrefs(private val map: MutableMap<String, Any?>) : SharedPreferences {
+        override fun getAll(): MutableMap<String, *> = map
+        override fun getString(key: String?, defValue: String?): String? = map[key] as String? ?: defValue
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
+        override fun getInt(key: String?, defValue: Int): Int = defValue
+        override fun getLong(key: String?, defValue: Long): Long = defValue
+        override fun getFloat(key: String?, defValue: Float): Float = defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = defValue
+        override fun contains(key: String?): Boolean = map.containsKey(key)
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            private val staged = LinkedHashMap<String, Any?>()
+            override fun putString(key: String?, value: String?): SharedPreferences.Editor = apply { if (key != null) staged[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?): SharedPreferences.Editor = this
+            override fun putInt(key: String?, value: Int): SharedPreferences.Editor = this
+            override fun putLong(key: String?, value: Long): SharedPreferences.Editor = this
+            override fun putFloat(key: String?, value: Float): SharedPreferences.Editor = this
+            override fun putBoolean(key: String?, value: Boolean): SharedPreferences.Editor = this
+            override fun remove(key: String?): SharedPreferences.Editor = apply { if (key != null) staged[key] = null }
+            override fun clear(): SharedPreferences.Editor = apply { map.clear() }
+            override fun commit(): Boolean { apply(); return true }
+            override fun apply() {
+                staged.forEach { (k, v) -> if (v == null) map.remove(k) else map[k] = v }
+            }
+        }
     }
 }

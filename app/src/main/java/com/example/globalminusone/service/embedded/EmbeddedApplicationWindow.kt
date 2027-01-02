@@ -75,7 +75,7 @@ internal interface EmbeddedWindowHostCallbacks {
     fun displayBounds(): Rect
     fun currentDisplayGestureMetrics(): EmbeddedDisplayGestureMetrics
     fun currentRenderConfig(): EmbeddedWindowRenderConfig
-    fun updateRenderConfig(config: EmbeddedWindowRenderConfig)
+    fun updateRenderConfig(transform: (EmbeddedWindowRenderConfig) -> EmbeddedWindowRenderConfig)
     fun isAuthorizationUiHidden(): Boolean
     fun isActiveWindow(window: EmbeddedApplicationWindow): Boolean
     fun setActiveWindow(window: EmbeddedApplicationWindow?)
@@ -116,6 +116,7 @@ internal class EmbeddedApplicationWindow(
         restore()
     }
     private var minimized by mutableStateOf(false)
+    private var attached = false
     private var disposed = false
     private var updateFailed = false
     // Keep the view/composition and remote session, but own no WM surface while parked.
@@ -123,6 +124,8 @@ internal class EmbeddedApplicationWindow(
     private val iconRegistration = ApplicationWindowRegistration()
     private val rootParked: Boolean get() = !rootRegistration.registered
     private val rootUpdateGate = RootUpdateReentrancyGate()
+    private var lastAppliedLayoutSnapshot: WindowLayoutSnapshot? = null
+    private val dragSession = EmbeddedWindowDragSession()
     private var rollingBackIcon = false
     private var awaitingAuthorization = false
     private var inputAllowed = true
@@ -392,24 +395,29 @@ internal class EmbeddedApplicationWindow(
                 onConnectionChanged = { connected ->
                     if (connected) syncLockedCanvasAspectRatio()
                 },
-                onHostInputAllowed = {
-                    inputAllowed = it
-                    applyWindowFlags()
+                onHostInputAllowed = { allowed ->
+                    if (inputAllowed != allowed) {
+                        inputAllowed = allowed
+                        if (attached) applyWindowFlags()
+                    }
                 },
                 onExternalAuthorization = { pending ->
                     if (!disposed && awaitingAuthorization != pending) {
                         awaitingAuthorization = pending
-                        applyWindowFlags()
+                        if (attached) applyWindowFlags()
                         host.onAuthorizationPendingChanged()
                     }
                 },
                 onBackHandlerChanged = { contentBack = it }
             )
         )
-        applyWindowBounds()
-        updateRoot(initialAttach = true)
+        val initialHidden = isHidden()
+        val initialFocused = !initialHidden
         updateVisualChrome()
-        applyWindowFlags()
+        prepareWindowLayoutParams(initialHidden, initialFocused)
+        applyRootVisibility(initialHidden, initialFocused)
+        attached = true
+        updateRoot(initialAttach = true)
         iconJob = host.scope.launch {
             val drawable = withContext(Dispatchers.IO) {
                 runCatchingCancellable { context.packageManager.getActivityIcon(target.component) }.getOrNull()
@@ -578,6 +586,15 @@ internal class EmbeddedApplicationWindow(
         }
     }
 
+    private fun abortActiveDragGesture() {
+        cancelCoalescedLayoutSync()
+        dragSession.abort()
+        if (geometryGestureActive) {
+            geometryGestureActive = false
+            native?.setHostGeometryChanging(false)
+        }
+    }
+
     private fun finishDragGesture(commit: Boolean, start: ApplicationWindowRect?) {
         if (start != null) {
             if (!commit) placement.moveWindow(start, 0, 0)
@@ -589,9 +606,7 @@ internal class EmbeddedApplicationWindow(
     }
 
     private fun installDrag(view: View, resizeMode: Int, enabled: () -> Boolean = { true }) {
-        var originX = 0f
-        var originY = 0f
-        var start: ApplicationWindowRect? = null
+        var gestureToken = 0L
         val isResize = resizeMode != RESIZE_MODE_MOVE
         view.setOnTouchListener { _, event ->
             if (!enabled()) return@setOnTouchListener false
@@ -600,16 +615,12 @@ internal class EmbeddedApplicationWindow(
                     host.setActiveWindow(this)
                     popup?.dismiss()
                     recoveryAttempts = 0
-                    originX = event.rawX
-                    originY = event.rawY
                     if (isResize) syncLiveChromeInsetsForResize()
-                    start = placement.window
+                    gestureToken = dragSession.begin(event.rawX, event.rawY, placement.window, resizeMode)
                     geometryGestureActive = true
                     native?.setHostGeometryChanging(true)
                 }
-                MotionEvent.ACTION_MOVE -> start?.let { s ->
-                    val dx = (event.rawX - originX).roundToInt()
-                    val dy = (event.rawY - originY).roundToInt()
+                MotionEvent.ACTION_MOVE -> dragSession.deltaFor(gestureToken, event.rawX, event.rawY)?.let { (s, dx, dy) ->
                     when (resizeMode) {
                         RESIZE_MODE_RIGHT -> placement.resizeWindow(s, dx, dy)
                         RESIZE_MODE_LEFT -> placement.resizeWindowFromLeft(s, dx, dy)
@@ -618,14 +629,14 @@ internal class EmbeddedApplicationWindow(
                     scheduleCoalescedLayoutSync()
                 }
                 MotionEvent.ACTION_UP -> {
-                    val current = start
-                    start = null
-                    finishDragGesture(commit = true, start = current)
+                    val current = dragSession.finish(gestureToken)
+                    gestureToken = 0L
+                    if (current != null) finishDragGesture(commit = true, start = current)
                 }
                 MotionEvent.ACTION_CANCEL -> {
-                    val current = start
-                    start = null
-                    finishDragGesture(commit = false, start = current)
+                    val current = dragSession.finish(gestureToken)
+                    gestureToken = 0L
+                    if (current != null) finishDragGesture(commit = false, start = current)
                 }
             }
             true
@@ -640,6 +651,30 @@ internal class EmbeddedApplicationWindow(
         params.height = rect.height
     }
 
+    private fun prepareWindowLayoutParams(
+        hidden: Boolean,
+        focused: Boolean,
+        renderConfig: EmbeddedWindowRenderConfig = host.currentRenderConfig().sanitized()
+    ) {
+        applyWindowBounds()
+        params.alpha = if (hidden) 0f else renderConfig.windowAlpha
+        params.flags = applicationWindowFocusFlags(
+            current = params.flags,
+            hidden = hidden,
+            remoteInput = !inputAllowed,
+            windowFocused = focused
+        )
+    }
+
+    private fun currentLayoutSnapshot(): WindowLayoutSnapshot = WindowLayoutSnapshot(
+        x = params.x,
+        y = params.y,
+        width = params.width,
+        height = params.height,
+        flags = params.flags,
+        alpha = params.alpha
+    )
+
     private fun updateRoot(initialAttach: Boolean = false) {
         if (disposed || updateFailed) return
         rootUpdateGate.run(
@@ -651,10 +686,15 @@ internal class EmbeddedApplicationWindow(
                     if (rootRegistration.registered) {
                         rootRegistration.hide { wm.removeViewImmediate(root) }
                     }
+                    lastAppliedLayoutSnapshot = null
                     rememberAppliedWindow()
                     return@run
                 }
                 val wasParked = rootParked
+                val targetSnapshot = currentLayoutSnapshot()
+                if (!wasParked && targetSnapshot.matches(lastAppliedLayoutSnapshot)) {
+                    return@run
+                }
                 if (wasParked) {
                     root.visibility = View.VISIBLE
                     root.alpha = 1f
@@ -662,6 +702,7 @@ internal class EmbeddedApplicationWindow(
                 }
                 host.pendingRemovals.cancelPending(rootRegistration)
                 rootRegistration.show(add = { wm.addView(root, params) }, update = { wm.updateViewLayout(root, params) })
+                lastAppliedLayoutSnapshot = targetSnapshot
                 if (wasParked) native?.setHostPresentationVisible(true)
                 rememberAppliedWindow()
                 windowRetry?.cancel()
@@ -689,6 +730,7 @@ internal class EmbeddedApplicationWindow(
 
     private fun handleUpdateRootFailure() {
         if (isHidden() || rootParked) {
+            lastAppliedLayoutSnapshot = null
             native?.setHostPresentationVisible(false)
             root.alpha = 0f
             root.visibility = View.GONE
@@ -705,6 +747,7 @@ internal class EmbeddedApplicationWindow(
         if (previous != null && hostPermissionValid) {
             params.copyFrom(previous)
             if (runCatchingCancellable { wm.updateViewLayout(root, params) }.isSuccess) {
+                lastAppliedLayoutSnapshot = currentLayoutSnapshot()
                 restoreConfirmedPlacementState()
                 if (recoveryAttempts == 0) {
                     Toast.makeText(context, "窗口更新未完成，已保留应用并恢复原尺寸", Toast.LENGTH_SHORT).show()
@@ -773,27 +816,26 @@ internal class EmbeddedApplicationWindow(
         }
     }
 
-    private fun applyWindowFlags() {
-        if (disposed || updateFailed) return
+    private fun applyWindowFlags(configOverride: EmbeddedWindowRenderConfig? = null) {
+        if (!attached || disposed || updateFailed) return
         val hidden = isHidden()
+        val cfg = (configOverride ?: host.currentRenderConfig()).sanitized()
         if (hidden) {
-            cancelCoalescedLayoutSync()
-            geometryGestureActive = false
-            native?.setHostGeometryChanging(false)
+            abortActiveDragGesture()
             setMovingContent(false)
+            prepareWindowLayoutParams(hidden = true, focused = false, renderConfig = cfg)
+            // Detach from WindowManager while the view hierarchy is still intact so SurfaceFlinger
+            // drops the window atomically in one frame instead of flashing a blank/GONE frame first.
+            updateRoot()
+            native?.setHostPresentationVisible(false)
+            applyRootVisibility(hidden = true, focused = false)
+        } else {
+            val focused = host.isActiveWindow(this)
+            prepareWindowLayoutParams(hidden = false, focused = focused, renderConfig = cfg)
+            applyRootVisibility(hidden = false, focused = focused)
+            updateRoot()
+            native?.setHostPresentationVisible(!rootParked)
         }
-        val focused = !hidden && host.isActiveWindow(this)
-        native?.setHostPresentationVisible(!hidden && !rootParked)
-        applyWindowBounds()
-        params.alpha = if (hidden) 0f else host.currentRenderConfig().sanitized().windowAlpha
-        params.flags = applicationWindowFocusFlags(
-            current = params.flags,
-            hidden = hidden,
-            remoteInput = !inputAllowed,
-            windowFocused = focused
-        )
-        applyRootVisibility(hidden, focused)
-        updateRoot()
         if (awaitingAuthorization || host.isAuthorizationUiHidden()) removeIcon()
         else if (minimized && !rollingBackIcon) updateIcon()
     }
@@ -806,7 +848,6 @@ internal class EmbeddedApplicationWindow(
             .hideSoftInputFromWindow(root.windowToken, 0)
         placement.minimize()
         minimized = true
-        native?.setHostPresentationVisible(false)
         if (host.isActiveWindow(this)) {
             host.setActiveWindow(host.fallbackActiveWindow(this))
         }
@@ -823,7 +864,6 @@ internal class EmbeddedApplicationWindow(
         popup?.dismiss()
         placement.restore()
         minimized = false
-        applyWindowBounds()
         updateVisualChrome()
         applyWindowFlags()
         if (!rootRegistration.registered) {
@@ -838,8 +878,6 @@ internal class EmbeddedApplicationWindow(
         }
         host.setActiveWindow(this)
         removeIcon()
-        native?.setHostPresentationVisible(!isHidden() && !rootParked)
-        root.post { if (!disposed && !updateFailed && !isHidden()) native?.setHostPresentationVisible(!isHidden() && !rootParked) }
         return isVisibleWindow()
     }
 
@@ -851,7 +889,6 @@ internal class EmbeddedApplicationWindow(
             .hideSoftInputFromWindow(root.windowToken, 0)
         placement.dock(left)
         minimized = true
-        native?.setHostPresentationVisible(false)
         if (host.isActiveWindow(this)) {
             host.setActiveWindow(host.fallbackActiveWindow(this))
         }
@@ -867,14 +904,15 @@ internal class EmbeddedApplicationWindow(
     }
 
     fun applyRenderConfig(config: EmbeddedWindowRenderConfig) {
-        if (disposed || updateFailed) return
-        native?.setRenderConfig(config)
-        updateContentHint()
-        applyWindowFlags()
+        if (!attached || disposed || updateFailed) return
+        val safeConfig = config.sanitized()
+        native?.setRenderConfig(safeConfig)
+        updateContentHint(safeConfig)
+        applyWindowFlags(configOverride = safeConfig)
     }
 
-    private fun updateContentHint() {
-        val cfg = host.currentRenderConfig().sanitized()
+    private fun updateContentHint(configOverride: EmbeddedWindowRenderConfig? = null) {
+        val cfg = (configOverride ?: host.currentRenderConfig()).sanitized()
         val scalePct = (cfg.renderScale * 100).roundToInt()
         val engineTag = if (cfg.effectiveSurfaceMode(contentViewport.zoom) == EmbeddedRenderSurfaceMode.SURFACE_VIEW) {
             "零拷贝"
@@ -964,17 +1002,15 @@ internal class EmbeddedApplicationWindow(
     }
 
     private fun handleRenderMenuAction(action: Int, value: Float): Boolean {
-        val cfg = host.currentRenderConfig().sanitized()
-        val updated = when (action) {
+        when (action) {
             MENU_ACTION_SELECT_RENDER_MODE -> {
                 val mode = if (value < 0.5f) EmbeddedRenderSurfaceMode.SURFACE_VIEW else EmbeddedRenderSurfaceMode.TEXTURE_VIEW
-                cfg.copy(surfaceMode = mode)
+                host.updateRenderConfig { it.copy(surfaceMode = mode) }
             }
-            MENU_ACTION_SELECT_RENDER_SCALE -> cfg.copy(renderScale = value)
-            MENU_ACTION_SELECT_WINDOW_ALPHA -> cfg.copy(windowAlpha = value)
+            MENU_ACTION_SELECT_RENDER_SCALE -> host.updateRenderConfig { it.copy(renderScale = value) }
+            MENU_ACTION_SELECT_WINDOW_ALPHA -> host.updateRenderConfig { it.copy(windowAlpha = value) }
             else -> return false
         }
-        host.updateRenderConfig(updated)
         return true
     }
 
@@ -992,7 +1028,7 @@ internal class EmbeddedApplicationWindow(
             renderConfig = host.currentRenderConfig()
         )
         val menuHandler = FloatingMenuHandler { action, value -> handleMenuAction(action, value, canToggleRatio) }
-        popup = showFloatingWindowActionMenu(themed, anchor, density, latestPanelStyle, menuState, menuHandler).apply {
+        popup = showFloatingWindowActionMenu(themed, anchor, density, latestPanelStyle, menuState, menuHandler)?.apply {
             setOnDismissListener { if (popup === this) popup = null }
         }
     }
@@ -1101,6 +1137,7 @@ internal class EmbeddedApplicationWindow(
 
     fun reconfigure() {
         if (disposed) return
+        abortActiveDragGesture()
         recoveryAttempts = 0
         popup?.dismiss()
         safe = host.displayBounds()
@@ -1113,7 +1150,7 @@ internal class EmbeddedApplicationWindow(
     fun dispose() {
         if (disposed) return
         disposed = true
-        cancelCoalescedLayoutSync()
+        abortActiveDragGesture()
         placement.close()
         popup?.dismiss()
         popup = null
@@ -1124,14 +1161,9 @@ internal class EmbeddedApplicationWindow(
             awaitingAuthorization = false
             host.onAuthorizationPendingChanged()
         }
-        removeIcon()
-        native?.release()
-        native?.setContentViewportListener(null)
-        native?.setContentPanModeListener(null)
-        native?.setCanvasSizeListener(null)
-        mountHandle?.dispose()
-        mountHandle = null
-        runCatchingCancellable { compose.disposeComposition() }
+        lastAppliedLayoutSnapshot = null
+        // Remove the WindowManager views first so the window disappears in one atomic frame
+        // before tearing down native surfaces and Compose children inside it.
         if (!host.pendingRemovals.enqueueOrRemove(
                 rootRegistration,
                 { wm.removeViewImmediate(root) },
@@ -1140,6 +1172,14 @@ internal class EmbeddedApplicationWindow(
         ) {
             host.schedulePendingRemovalDrain()
         }
+        removeIcon()
+        native?.release()
+        native?.setContentViewportListener(null)
+        native?.setContentPanModeListener(null)
+        native?.setCanvasSizeListener(null)
+        mountHandle?.dispose()
+        mountHandle = null
+        runCatchingCancellable { compose.disposeComposition() }
         owner.onPause()
         owner.onStop()
         owner.onDestroy()
