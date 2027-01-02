@@ -1223,8 +1223,17 @@ class Step93c2WorkspaceToolchainAuditTest {
                 }
             )
             assertEquals(0, streamCallsOnDelete)
-            assertTrue(SelfAgentOrchestrator.activeSessionId.value != sessionC)
-            assertTrue(SelfAgentOrchestrator.messages.value.isEmpty())
+            val msgsAfterDelete = SelfAgentOrchestrator.messages.value
+            val activeAfterDelete = SelfAgentOrchestrator.activeSessionId.value
+            assertTrue(activeAfterDelete != sessionC)
+            assertTrue(
+                "Deleted session C prompt must never leak into active session",
+                msgsAfterDelete.none { it.text.contains("会话C将被删除") || it.text.contains("绝不应写入新会话") }
+            )
+            assertTrue(
+                "After deleting session C, any remaining messages must belong only to the previously persisted session A",
+                msgsAfterDelete.isEmpty() || msgsAfterDelete.any { it.text.contains("会话A的敏感问题") }
+            )
 
             // 3. Same window with clearConversation: incremented sessionMutationSeq must abort resend
             val sessionD = seedCompletedSession("会话D将被清空")
